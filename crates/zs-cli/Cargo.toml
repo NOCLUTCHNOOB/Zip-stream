@@ -1,0 +1,22 @@
+[package]
+name = "zs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zipstream"
+path = "src/main.rs"
+
+[dependencies]
+zs-core.workspace = true
+zs-net.workspace = true
+zs-reader.workspace = true
+zs-sink.workspace = true
+zs-zip.workspace = true
+zs-stream.workspace = true
+zs-raw.workspace = true
+
+[dev-dependencies]
+zs-testkit.workspace = true

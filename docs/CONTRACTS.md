@@ -1,0 +1,67 @@
+# Contracts
+
+Source of truth lives in `crates/zs-core`. Later parts only append here. Never change a
+signature without a `DECISIONS.md` entry.
+
+```rust
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub enum Error {
+    HttpStatus(u16), RangeUnsupported, RemoteChanged, Network(String), Corrupt(String),
+    Unsupported(String), UnsafePath(String), LimitExceeded(String),
+    CrcMismatch { path: String }, Io(std::io::Error), Cancelled,
+}
+impl Error { pub fn is_retryable(&self) -> bool; } // 429, 500, 502, 503, 504 and Network only
+
+/// Half-open byte range [start, end). Internal code never uses inclusive ends.
+pub struct ByteRange { pub start: u64, pub end: u64 }
+impl ByteRange {
+    pub fn new(start: u64, end: u64) -> Self;
+    pub fn len(&self) -> u64;
+    pub fn is_empty(&self) -> bool;
+    pub fn split_blocks(&self, block: u64) -> Vec<ByteRange>; // block 0 returns the range whole
+}
+
+pub struct SourceIdentity {
+    pub total_len: u64,
+    pub etag: Option<String>,          // strong ETags only
+    pub last_modified: Option<String>,
+    pub accepts_ranges: bool,
+}
+
+#[async_trait::async_trait]
+pub trait RangeSource: Send + Sync {
+    fn identity(&self) -> &SourceIdentity;
+    async fn read_range(&self, range: ByteRange) -> Result<bytes::Bytes>; // exact length or Err
+    async fn read_suffix(&self, n: u64) -> Result<bytes::Bytes>;
+    async fn open_full_stream(&self) -> Result<ByteStream>;
+}
+pub type ByteStream = futures::stream::BoxStream<'static, Result<bytes::Bytes>>;
+
+pub struct Config {
+    pub connections: usize,            // 8
+    pub block_size: u64,               // 4 MiB
+    pub window_bytes: u64,             // 128 MiB, >= 2 * block_size
+    pub retries: u32,                  // 5
+    pub request_timeout: Duration,     // 30 s
+    pub stall_timeout: Duration,       // 10 s
+    pub max_entry_uncompressed: u64,   // 64 GiB
+    pub max_total_uncompressed: u64,   // 1 TiB
+    pub max_ratio: u64,                // 2000
+    pub max_entries: u64,              // 5_000_000
+}
+impl Config { pub fn validate(&self) -> Result<()>; }
+
+pub enum ProgressEvent {
+    Planned { entries: u64, compressed: u64, uncompressed: u64 },
+    BytesFetched(u64),
+    EntryStarted { path: String },
+    EntryDone { path: String, bytes: u64 },
+    Warning(String),
+}
+pub trait ProgressSink: Send + Sync { fn on_event(&self, ev: ProgressEvent); }
+pub struct NoProgress; // no-op sink (added in Part 0)
+```
+
+Cancellation uses `tokio_util::sync::CancellationToken`, passed explicitly into every
+long-running function. `ZipEntryPlan` and `DecodeUnit` are added by Parts 5 and 7.

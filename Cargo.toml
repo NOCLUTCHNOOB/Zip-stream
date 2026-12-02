@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zs-core",
+    "crates/zs-net",
+    "crates/zs-reader",
+    "crates/zs-sink",
+    "crates/zs-zip",
+    "crates/zs-stream",
+    "crates/zs-raw",
+    "crates/zs-cli",
+    "crates/zs-testkit",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream"] }
+bytes = "1"
+futures = "0.3"
+async-trait = "0.1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tokio-util = "0.7"
+crc32fast = "1"
+flate2 = "1"
+fastrand = "2"
+url = "2"
+
+zs-core = { path = "crates/zs-core" }
+zs-net = { path = "crates/zs-net" }
+zs-reader = { path = "crates/zs-reader" }
+zs-sink = { path = "crates/zs-sink" }
+zs-zip = { path = "crates/zs-zip" }
+zs-stream = { path = "crates/zs-stream" }
+zs-raw = { path = "crates/zs-raw" }
+zs-testkit = { path = "crates/zs-testkit" }
