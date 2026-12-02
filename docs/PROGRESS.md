@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 1, step 1: `zs-testkit/src/range_parse.rs` (tests first).
+Part 2, step 1: `zs-net/src/header.rs` (pure functions, tests first).
 
 ## Part log
 
@@ -12,7 +12,10 @@ Part 1, step 1: `zs-testkit/src/range_parse.rs` (tests first).
 - Not done: nothing. CI has not run yet (no remote); verify on first push.
 - Gotchas: `zs-core` has no `tokio-util` dependency yet; add it when a crate first needs `CancellationToken`.
 
-### Part 1: Test kit (not started)
+### Part 1: Test kit with a Range server and fixtures
+- Done: `range_parse`, `TestServer` + `Behavior` (all fields from the plan), request log, `bytes_served`, zip fixture builders (`zip_deflate/stored/mixed/zip64`), `pseudo_random`/`compressible`, `MemSource`. 30 tests pass, stable over 3 runs.
+- Not done: `tar_gz`/`tar_zst`/`tar_xz` builders (added with their decoder crates, Parts 10-11); `add_redirect` (Part 3).
+- Gotchas: zip crate is v9 (`ZipFile::name()` returns `Result`); reqwest in tests needs `.no_proxy()` because the sandbox sets proxy env vars; `drop_after_bytes` sleeps 30 ms before aborting so earlier bytes flush, and clients may fail at either `send()` or `bytes()`.
 ### Part 2: HTTP RangeSource (not started)
 ### Part 3: Probe and sniffing (not started)
 ### Part 4: OrderedRangeReader (not started)
