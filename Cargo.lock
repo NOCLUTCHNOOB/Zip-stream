@@ -1742,7 +1742,13 @@ dependencies = [
 name = "zs-reader"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "tokio",
+ "tokio-util",
  "zs-core",
+ "zs-testkit",
 ]
 
 [[package]]

@@ -7,3 +7,11 @@ publish.workspace = true
 
 [dependencies]
 zs-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+bytes.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+zs-testkit.workspace = true
+async-trait.workspace = true
