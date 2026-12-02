@@ -13,7 +13,7 @@ use zs_core::{ByteRange, ByteStream, Config, Error, RangeSource, Result, SourceI
 use crate::header::{parse_content_range, range_header, suffix_header};
 use crate::retry::{retry_with, RetryPolicy};
 
-fn map_reqwest(e: reqwest::Error) -> Error {
+pub(crate) fn map_reqwest(e: reqwest::Error) -> Error {
     Error::Network(e.without_url().to_string())
 }
 
@@ -82,7 +82,7 @@ impl HttpSource {
         }
     }
 
-    fn check_encoding(headers: &HeaderMap) -> Result<()> {
+    pub(crate) fn check_encoding(headers: &HeaderMap) -> Result<()> {
         match headers.get(CONTENT_ENCODING).and_then(|v| v.to_str().ok()) {
             None => Ok(()),
             Some(v) if v.trim().eq_ignore_ascii_case("identity") => Ok(()),
@@ -223,32 +223,43 @@ impl RangeSource for HttpSource {
         if matches!(resp.content_length(), Some(cl) if total != 0 && cl != total) {
             return Err(Error::RemoteChanged);
         }
-        let stall = self.cfg.stall_timeout;
-        let cancel = self.cancel.clone();
-        let stream = Box::pin(resp.bytes_stream());
-        Ok(Box::pin(futures::stream::unfold(
-            (stream, false),
-            move |(mut s, done)| {
-                let cancel = cancel.clone();
-                async move {
-                    if done {
-                        return None;
-                    }
-                    let item: Result<Bytes> = tokio::select! {
-                        _ = cancel.cancelled() => Err(Error::Cancelled),
-                        r = tokio::time::timeout(stall, s.next()) => match r {
-                            Err(_) => Err(Error::Network("stalled".into())),
-                            Ok(None) => return None,
-                            Ok(Some(Err(e))) => Err(map_reqwest(e)),
-                            Ok(Some(Ok(b))) => Ok(b),
-                        },
-                    };
-                    let stop = item.is_err();
-                    Some((item, (s, stop)))
-                }
-            },
-        )))
+        Ok(body_stream(
+            resp,
+            self.cfg.stall_timeout,
+            self.cancel.clone(),
+        ))
     }
+}
+
+/// Turns a response body into a `ByteStream` with a per-chunk stall timeout and cancellation.
+pub(crate) fn body_stream(
+    resp: reqwest::Response,
+    stall: Duration,
+    cancel: CancellationToken,
+) -> ByteStream {
+    let stream = Box::pin(resp.bytes_stream());
+    Box::pin(futures::stream::unfold(
+        (stream, false),
+        move |(mut s, done)| {
+            let cancel = cancel.clone();
+            async move {
+                if done {
+                    return None;
+                }
+                let item: Result<Bytes> = tokio::select! {
+                    _ = cancel.cancelled() => Err(Error::Cancelled),
+                    r = tokio::time::timeout(stall, s.next()) => match r {
+                        Err(_) => Err(Error::Network("stalled".into())),
+                        Ok(None) => return None,
+                        Ok(Some(Err(e))) => Err(map_reqwest(e)),
+                        Ok(Some(Ok(b))) => Ok(b),
+                    },
+                };
+                let stop = item.is_err();
+                Some((item, (s, stop)))
+            }
+        },
+    ))
 }
 
 #[cfg(test)]

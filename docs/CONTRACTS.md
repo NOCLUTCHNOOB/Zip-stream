@@ -65,3 +65,20 @@ pub struct NoProgress; // no-op sink (added in Part 0)
 
 Cancellation uses `tokio_util::sync::CancellationToken`, passed explicitly into every
 long-running function. `ZipEntryPlan` and `DecodeUnit` are added by Parts 5 and 7.
+
+## Added in Part 3
+
+```rust
+// zs-core
+pub enum Container { Zip, SevenZ, Rar4, Rar5, Gzip, Zstd, Xz, Bzip2, Tar, Raw }
+pub fn sniff(head: &[u8]) -> Container;
+
+// zs-net
+pub const PROBE_BYTES: u64 = 1024;
+pub enum ProbeOutcome {
+    Ranged { source: HttpSource, container: Container, head: Bytes },
+    NoRange { container: Container, total_len: Option<u64>, first_chunk: Bytes, rest: ByteStream },
+}
+pub async fn probe(url: &reqwest::Url, cfg: &Config, cancel: &CancellationToken) -> Result<ProbeOutcome>;
+pub async fn probe_with(url: &reqwest::Url, cfg: &Config, opts: ClientOptions, cancel: &CancellationToken) -> Result<ProbeOutcome>;
+```

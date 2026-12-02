@@ -11,3 +11,7 @@
 | 2026-12-02 | 2 | Added `build_client_with(cfg, ClientOptions)`; `build_client(cfg, force_http1)` kept as in the plan | Tests need `no_proxy` |
 | 2026-12-02 | 2 | Added `retry_with(cfg, policy, cancel, hint, op)` beside `retry(cfg, cancel, op)`; `RetryPolicy` holds base, cap and max Retry-After | Lets tests use millisecond backoff and carries the Retry-After hint |
 | 2026-12-02 | 2 | `HttpSource` rejects non-identity `Content-Encoding` now, not in Part 16 | Cheap, and protects every later part |
+| 2026-12-02 | 3 | Added `probe_with(url, cfg, ClientOptions, cancel)`; `probe` calls it with defaults | Tests must bypass proxy env vars |
+| 2026-12-02 | 3 | `NoRange.first_chunk` may exceed 1 KiB; `first_chunk` + `rest` is the full object | Avoids splitting a chunk and re-chaining a stream |
+| 2026-12-02 | 3 | `Container` and `sniff` also recognise `Bzip2` (`BZh`), as in the contract list | Plan enum includes it |
+| 2026-12-02 | 3 | `ProbeOutcome` allows `clippy::large_enum_variant` | Signature fixed by the plan; one instance per run |

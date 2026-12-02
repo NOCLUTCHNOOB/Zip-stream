@@ -77,6 +77,7 @@ struct FileEntry {
 struct Inner {
     files: Mutex<HashMap<String, Arc<FileEntry>>>,
     log: Mutex<Vec<RequestRecord>>,
+    redirects: Mutex<HashMap<String, String>>,
     bytes_served: AtomicU64,
 }
 
@@ -118,6 +119,15 @@ impl TestServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, entry);
+    }
+
+    /// Requests for `from` answer `302 Location: to` (`to` may be a path or a full URL).
+    pub fn add_redirect(&self, from: &str, to: &str) {
+        self.inner
+            .redirects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(normalize(from), to.to_string());
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -193,6 +203,20 @@ async fn handle(
             accept_encoding: header_string(&headers, header::ACCEPT_ENCODING),
             at: Instant::now(),
         });
+
+    let redirect = inner
+        .redirects
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&path)
+        .cloned();
+    if let Some(to) = redirect {
+        let mut r = status_only(StatusCode::FOUND);
+        if let Ok(v) = HeaderValue::from_str(&to) {
+            r.headers_mut().insert(header::LOCATION, v);
+        }
+        return r;
+    }
 
     let entry = inner
         .files

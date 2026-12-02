@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 3, step 1: `sniff` tests first in `zs-core/src/sniff.rs`.
+Part 4, step 1: `zs-reader/src/window.rs` pure state machine, tests first (needs `tokio`, `tokio-util`, `bytes`, `futures` added to zs-reader).
 
 ## Part log
 
@@ -20,7 +20,10 @@ Part 3, step 1: `sniff` tests first in `zs-core/src/sniff.rs`.
 - Done: `header` (range_header, suffix_header, parse_content_range), `client` (build_client, build_client_with), `retry` (backoff, full jitter, Retry-After hint, cancel), `HttpSource` implementing `RangeSource` with all response checks. 24 tests pass.
 - Not done: nothing. `Retry-After` parsing exists but is untested end to end (the testkit server cannot send that header yet).
 - Gotchas: reqwest has no `no_gzip()` etc. when its decompression features are off (we keep them off), so none are called. `HttpSource::new(client, url, identity, cfg, cancel)` is the constructor; Part 3's probe builds the real one. Tests need `ClientOptions { no_proxy: true, .. }` because the sandbox sets proxy env vars. A `Content-Encoding` other than identity on a range response is rejected with `Unsupported` (pulled forward from Part 16).
-### Part 3: Probe and sniffing (not started)
+### Part 3: Pre-flight probe and format sniffing
+- Done: `Container` + `sniff` in zs-core (8 test fns, all signatures, tar at 257, truncated and short input). `zs-net::probe` with `ProbeOutcome::{Ranged, NoRange}`, `probe` and `probe_with(url, cfg, ClientOptions, cancel)`. `TestServer::add_redirect`. 9 probe tests. Workspace: zs-core 25, zs-net 33, zs-testkit 30 tests, stable over 3 runs.
+- Not done: nothing.
+- Gotchas: the probe sends one `Range: bytes=0-1023` GET (never HEAD). 429/5xx are turned into retryable errors inside the retry closure (returning them as Ok would skip the retry). For `NoRange`, `first_chunk` can be longer than 1 KiB (it is whole chunks read until at least 1 KiB); `first_chunk` + `rest` is the entire object. `ProbeOutcome` carries `#[allow(clippy::large_enum_variant)]`. `body_stream`, `map_reqwest` and `check_encoding` are now `pub(crate)` in `source.rs`. `zs-testkit` dev-dep on zs-net exists via the workspace; the server's redirect check runs before the file lookup.
 ### Part 4: OrderedRangeReader (not started)
 ### Part 5: ZIP directory parser (not started)
 ### Part 6: Path safety and disk sink (not started)
