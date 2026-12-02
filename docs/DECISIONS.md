@@ -7,3 +7,7 @@
 | 2026-12-02 | 0 | Crates other than zs-core only list the dependencies the layout allows; external deps are added by the part that first needs them | Keeps Part 0 compile-clean and fast |
 | 2026-12-02 | 1 | `zs-testkit` fixture builders use `expect` with messages | Dev-only test-support crate; failures mean bad fixture input, and returning Result everywhere would burden every test |
 | 2026-12-02 | 1 | `zip` dependency uses `default-features = false, features = ["deflate"]` | Avoids C-backed codecs (bzip2, zstd) in the test kit |
+| 2026-12-02 | 2 | `ContentRange` has `Option` fields (`start`, `end_inclusive`, `total`) | One type covers `bytes a-b/total`, `bytes a-b/*` and `bytes */total` |
+| 2026-12-02 | 2 | Added `build_client_with(cfg, ClientOptions)`; `build_client(cfg, force_http1)` kept as in the plan | Tests need `no_proxy` |
+| 2026-12-02 | 2 | Added `retry_with(cfg, policy, cancel, hint, op)` beside `retry(cfg, cancel, op)`; `RetryPolicy` holds base, cap and max Retry-After | Lets tests use millisecond backoff and carries the Retry-After hint |
+| 2026-12-02 | 2 | `HttpSource` rejects non-identity `Content-Encoding` now, not in Part 16 | Cheap, and protects every later part |
