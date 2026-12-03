@@ -9,3 +9,11 @@ publish.workspace = true
 zs-core.workspace = true
 zs-reader.workspace = true
 zs-sink.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+zs-testkit.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

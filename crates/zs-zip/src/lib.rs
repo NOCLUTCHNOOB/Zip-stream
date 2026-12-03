@@ -1,1 +1,4 @@
-//! Placeholder, filled in by a later part.
+//! ZIP support: directory parsing, planning and (later) entry-parallel extraction.
+
+pub mod bytes;
+pub mod eocd;

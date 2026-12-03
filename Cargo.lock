@@ -1785,7 +1785,13 @@ dependencies = [
 name = "zs-zip"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "tokio",
+ "zip",
  "zs-core",
  "zs-reader",
  "zs-sink",
+ "zs-testkit",
 ]
