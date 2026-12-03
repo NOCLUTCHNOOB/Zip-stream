@@ -100,3 +100,26 @@ impl OrderedRangeReader {
     pub fn into_blocking_read(self, handle: Handle) -> BlockingReader; // impl std::io::Read; errors are io::Error::other(zs_core::Error)
 }
 ```
+
+## Added in Part 5 (zs-zip)
+
+```rust
+pub enum Method { Stored, Deflate, Other(u16) }
+pub enum EntryKind { File, Dir, Symlink }
+pub struct ZipEntryPlan {
+    pub index: usize,            // position in offset order
+    pub name: String,            // decoded only; sanitised in zs-sink
+    pub kind: EntryKind,
+    pub method: Method,
+    pub compressed_size: u64,
+    pub uncompressed_size: u64,
+    pub crc32: u32,
+    pub local_offset: u64,
+    pub span: ByteRange,         // [local_offset, next entry's offset or cd.start)
+    pub unix_mode: Option<u32>,
+    pub dos_time: (u16, u16),    // (date, time) as stored
+}
+pub struct ZipPlan { pub entries: Vec<ZipEntryPlan>, pub cd: ByteRange, pub total_compressed: u64, pub total_uncompressed: u64 }
+pub async fn plan_zip(src: &dyn RangeSource, cfg: &Config) -> Result<ZipPlan>;
+pub fn build_plan(raw: Vec<RawEntry>, cd: ByteRange, cfg: &Config) -> Result<ZipPlan>;
+```

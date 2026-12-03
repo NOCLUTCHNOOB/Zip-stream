@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 5, step 1: `zs-zip/src/bytes.rs` bounds-checked little-endian readers (tests first). Add `crc32fast`, `flate2`, `futures`, `tokio` to zs-zip as needed.
+Part 6, step 1: tests first for `sanitize_entry_path` in `zs-sink/src/path.rs`. Add `filetime` and `fs4` to zs-sink (check current crate APIs; fall back to `std` where noted in the plan).
 
 ## Part log
 
@@ -28,7 +28,10 @@ Part 5, step 1: `zs-zip/src/bytes.rs` bounds-checked little-endian readers (test
 - Done: `window.rs` (pure state machine, 15 tests), `gate.rs` (`ConnectionGate`), `driver.rs` (`OrderedRangeReader::{spawn, next_block, stats}`, workers, hedger, 13 tests), `adapters.rs` (`into_stream`, `into_blocking_read` -> `BlockingReader`). 28 tests in zs-reader; the suite passed 20 consecutive runs with no failures. Adversarial review done, no defects found.
 - Not done: nothing.
 - Gotchas: `Window::next` was renamed `advance` (clippy `should_implement_trait`). `Window::fail(idx, err)` takes the block index: blocks below the failing one are still delivered, the lowest failing index wins, and the error is reported once, then the reader is fused (`Ok(None)`). `release_copy(idx)` tells whether a hedged twin is still running. Hedging is only for the head block (end-game hedging of any block is Part 13b). `peak_buffered_bytes` counts claimed (in flight + ready) bytes, so it is bounded by `window_blocks * block_size` exactly. `into_blocking_read` must only be used from `spawn_blocking` or a plain thread. Dropping the reader cancels its child token and aborts its tasks (checked through `Arc` strong counts). Hedge test timing uses real sleeps (100 ms threshold), so it can be sensitive on a very loaded machine.
-### Part 5: ZIP directory parser (not started)
+### Part 5: ZIP directory parser and planner
+- Done: `bytes.rs` (checked LE readers), `eocd.rs` (find_eocd with comment-length check, Zip64 locator and record), `central.rs` (parse_central, Zip64 extra, encrypted rejection), `plan.rs` (`build_plan`, `plan_zip`, `ZipPlan`, `ZipEntryPlan`, `Method`, `EntryKind`). 37 tests in zs-zip. Every fixture plans in at most 3 requests (small zips: 1 request, under 100 KB; 70,000-entry Zip64 archive and a 2,000-entry archive with the directory outside the tail: at most 3).
+- Not done: nothing.
+- Gotchas: `ZipEntryPlan.index` is the position in offset order (not central-directory order); compare against the `zip` crate by name. `dos_time` holds `(date, time)`. Prepended data is detected when the directory range does not start with a CD header while it ends before the end record: `Unsupported("prepended data")`; a directory that lies beyond the end record is `Corrupt`. Stored entries with differing sizes are `Corrupt`. Entries under 1 MiB are exempt from the ratio check. Tests build hostile archives by patching bytes of real zips (helpers inside `plan.rs` tests). The `zip` crate's `large_file(true)` does not write a Zip64 end record, so a real Zip64 end record is built by `to_zip64_end` in the tests. zs-zip does not depend on the `bytes` crate (a local `bytes` module would clash with it), so `read_suffix` results are used through deref only.
 ### Part 6: Path safety and disk sink (not started)
 ### Part 7: Mode A extractor (not started)
 ### Part 8: Batching and large entries (not started)

@@ -19,3 +19,7 @@
 | 2026-12-03 | 4 | `Window::fail(idx, err)`: failure is tied to a block index; lower blocks are still delivered first | Matches the required test "error on block 5 surfaces after blocks 0 to 4" even with several workers |
 | 2026-12-03 | 4 | Added `ReaderParams::from_config(range, cfg)`, `ReaderStats.blocks_fetched`, and `BlockingReader` as the named return type of `into_blocking_read` | `impl Read` return type was not nameable by callers that store it |
 | 2026-12-03 | 4 | The reader fuses after an error (`next_block` returns `Ok(None)`) | Avoids a second error and makes `into_stream` terminate |
+| 2026-12-03 | 5 | Zip64 parsing is split into `find_zip64_locator` + `parse_zip64_eocd` (plan said `parse_zip64(tail, eocd_pos)`) | The Zip64 record may lie outside the tail buffer and then needs its own range read |
+| 2026-12-03 | 5 | `ZipEntryPlan.index` = position in offset order | Part 7 and the Part 9 journal iterate in offset order |
+| 2026-12-03 | 5 | Stored entries whose compressed and uncompressed sizes differ are rejected as `Corrupt` | Cannot be valid, and it blocks a size-confusion trick |
+| 2026-12-03 | 5 | zs-zip has dev-dependencies on `zs-testkit`, `zip`, `tokio`, `async-trait`, `bytes` only | Test-only; production deps stay core, reader, sink, futures |
