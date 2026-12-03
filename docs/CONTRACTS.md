@@ -164,3 +164,16 @@ pub fn run_entry<R: Read>(stream: R, entry: &ZipEntryPlan, writer: EntryWriter) 
 pub fn read_local_header<R: Read>(r: &mut R, expected_name: &[u8]) -> Result<u64>;
 pub fn io_to_error(e: io::Error) -> Error;  // unwraps zs_core::Error carried inside io::Error
 ```
+
+## Added in Part 8 (zs-core, zs-zip)
+
+```rust
+// zs-core Config: pub batch_target: u64 (8 MiB), pub unit_concurrency: usize (8)
+pub struct Unit { pub range: ByteRange, pub entries: Vec<(ZipEntryPlan, RelPath)> }
+pub fn make_units(work: Vec<(ZipEntryPlan, RelPath)>, batch_target: u64) -> Vec<Unit>;
+pub struct MemoryPlan { pub concurrency: usize, pub window_blocks: usize }
+pub fn memory_plan(cfg: &Config, units: usize) -> MemoryPlan;
+pub fn peak_unit_buffered_bytes(cfg: &Config, units: usize) -> u64;
+pub fn run_unit<R: Read>(stream: R, unit: &Unit, root: &DestRoot, progress: &dyn ProgressSink) -> Result<(u64, u64)>; // (files, bytes)
+// zs-testkit::synthetic: many_small(n, size), one_large(size), small_name(i), small_data(i, size)
+```

@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 8, step 1: `zs-zip/src/units.rs` pure `make_units` (tests first). Also add `zs-testkit/src/synthetic.rs` (`SyntheticStoredZip`) for the 1 GiB entry test.
+Part 9, step 1: journal/resume design, disk-space pre-check, then the CLI (`zipstream`), completing the MVP. Remember the CLI must map the probe's `NoRange` to RangeUnsupported until Part 10.
 
 ## Part log
 
@@ -40,7 +40,10 @@ Part 8, step 1: `zs-zip/src/units.rs` pure `make_units` (tests first). Also add 
 - Done: `local.rs` (`read_local_header`), `decode.rs` (`run_entry`, `io_to_error`), `extract.rs` (`prepare`, `extract_zip`, `ExtractOptions`, `ExtractReport`). 62 tests in zs-zip (13 new in extract, 8 in decode, 3 in local), stable over 8 consecutive runs. Real-server tests cover: byte-identical trees (deflate, stored, mixed), empty file and dir, unicode names, 20 files with 4 connections (`requests <= 20`), flipped byte, name mismatch, zip-slip writes nothing at all (not even the root), cancellation, a 16 MiB stored entry with 1 MiB blocks (>= 8 distinct range starts, `bytes_served <= archive + 100 KB`).
 - Not done: nothing for this part. Batching of small entries and big-entry tuning are Part 8; resume/journal is Part 9.
 - Gotchas: `prepare` validates every name, method and size in a first pass with no filesystem access, so a hostile archive never even creates the destination root. A corrupt deflate stream may decode to MORE than the declared size, so the error can be `LimitExceeded` instead of `Corrupt`/`CrcMismatch` (all three leave no file). `run_entry` drains the rest of its stream, so a shared stream stays aligned (Part 8 must wrap each entry in `take(span.len())`). In the tests, `rustfmt` reflows long assertions, so text-replacing code with `sed`/`replace` silently fails: edit the reflowed text instead. A zip-slip fixture is built by byte-replacing a same-length placeholder name. The probe returns `NoRange` (not an error) for a 200 reply; the CLI must map that to `RangeUnsupported` until Part 10 adds the fallback. `ExtractReport.requests` counts range requests made during extraction only. Local names are compared after lossy UTF-8 decoding (non-UTF-8 CP437 names compare consistently but are not transcoded).
-### Part 8: Batching and large entries (not started)
+### Part 8: Batching and large entries
+- Done: `Config.batch_target` (8 MiB) and `unit_concurrency` (8) with validation; `zs-zip/src/units.rs` (`Unit`, `make_units`, `MemoryPlan`/`memory_plan`, `peak_unit_buffered_bytes`, `run_unit`); `extract_zip` now dispatches units instead of single entries; `zs-testkit/src/synthetic.rs` (`many_small`, `one_large`, `small_name`, `small_data`); `crates/zs-zip/tests/batching.rs`. Tests: zs-core 26, zs-zip 69 + 2 integration (+3 ignored perf), zs-testkit 32. Perf gates passed (release, see docs/BENCH.md): 100k small files in 26 requests, 1 GiB entry in 257 requests, 8 connections 5.6x faster than 1 on a throttled link.
+- Not done: nothing for this part. `BlockingReader::stats()` was not added (not needed; `OrderedRangeReader::stats` already exists).
+- Gotchas: every unit is just `(range, entries)`; a large entry is a unit with one entry. Batches stop when the span would exceed `batch_target` or a gap over `MAX_GAP` (1 MiB) separates entries; skipped gap bytes are read and discarded. Each entry in a batch is decoded from `stream.take(span.len())` because `run_entry` drains its stream. `memory_plan` keeps `concurrency * window_blocks * block_size <= window_bytes`: with one unit the whole window (32 blocks) serves it, with many units each gets 4 blocks. A failing entry removes only its own file; earlier entries of the batch stay. `ExtractReport.requests` for a batched run is about `total / block_size`, not one per entry. zip v9's `name()` returns a Result (again).
 ### Part 9: Resume, disk pre-check, CLI (not started)
 ### Part 10: Mode B gzip/zstd/tar (not started)
 ### Part 11: xz and block-parallel decode (not started)

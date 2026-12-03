@@ -33,3 +33,8 @@
 | 2026-12-03 | 7 | Entry concurrency is capped by reaping a `JoinSet` when `len >= connections` instead of a second semaphore | One fewer primitive; the shared `ConnectionGate` still caps total requests |
 | 2026-12-03 | 7 | `run_entry(stream, entry, writer)` derives mtime and mode from the plan; owner-unreadable modes are not applied | Keeps the signature from the plan and avoids unreadable output files |
 | 2026-12-03 | 7 | zs-zip gains normal deps `tokio`, `tokio-util`, `flate2`, `bytes`, `async-trait`; dev-deps `zs-net`, `reqwest`, `tempfile` | Needed by the orchestration and the end-to-end tests |
+| 2026-12-03 | 8 | New `Config` fields `batch_target`, `unit_concurrency` | Needed to size batches and bound concurrent units; both have validated defaults |
+| 2026-12-03 | 8 | One `Unit {range, entries}` type for batches and large entries; large = unit with one entry | One decode path (`run_unit`) instead of two |
+| 2026-12-03 | 8 | Memory plan divides `window_bytes` among in-flight units instead of per-kind budgets | A single unit gets the whole window for max parallelism; many units share it; bound holds by construction |
+| 2026-12-03 | 8 | Skipped `BlockingReader::stats()` | No consumer; reader-level stats already exist |
+| 2026-12-03 | 8 | Entry concurrency now `unit_concurrency` (via memory plan) instead of `connections` | Supersedes the Part 7 JoinSet cap; `ConnectionGate` still caps requests |
