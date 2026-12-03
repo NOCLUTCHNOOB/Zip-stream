@@ -6,4 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+crc32fast.workspace = true
+filetime = "0.2.30"
+fs4 = "1.1.1"
 zs-core.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
