@@ -22,7 +22,7 @@ pub enum Next {
     Block(Bytes),
     /// The head block is not ready yet.
     Pending,
-    /// A fetch failed and the head block is not ready. Reported exactly once.
+    /// The head block is the one that failed. Reported exactly once.
     Failed(Error),
     /// Everything was delivered (or the failure was already reported).
     Done,
@@ -40,7 +40,8 @@ pub struct Window {
     claimed_count: usize,
     claimed_bytes: u64,
     peak_claimed: u64,
-    failure: Option<Error>,
+    /// The failed block with the lowest index, and its error.
+    failure: Option<(usize, Error)>,
     failed: bool,
     terminated: bool,
 }
@@ -166,11 +167,13 @@ impl Window {
         }
     }
 
-    /// Sticky failure. Blocks that are already ready are still delivered first.
-    pub fn fail(&mut self, err: Error) {
-        if !self.failed {
-            self.failed = true;
-            self.failure = Some(err);
+    /// Sticky failure of block `idx`. No further claims are made, but every block below
+    /// `idx` is still delivered first. If several blocks fail, the lowest index wins.
+    pub fn fail(&mut self, idx: usize, err: Error) {
+        self.failed = true;
+        match &self.failure {
+            Some((old, _)) if *old <= idx => {}
+            _ => self.failure = Some((idx, err)),
         }
     }
 
@@ -207,9 +210,11 @@ impl Window {
             }
             return Next::Block(data);
         }
-        if let Some(e) = self.failure.take() {
-            self.terminated = true;
-            return Next::Failed(e);
+        if matches!(&self.failure, Some((fidx, _)) if *fidx <= self.head) {
+            if let Some((_, e)) = self.failure.take() {
+                self.terminated = true;
+                return Next::Failed(e);
+            }
         }
         Next::Pending
     }
@@ -344,8 +349,8 @@ mod tests {
         for i in 0..2 {
             w.complete(i, data(&w, i));
         }
-        w.fail(Error::Corrupt("boom".into()));
-        w.fail(Error::Corrupt("second".into())); // ignored
+        w.fail(2, Error::Corrupt("boom".into()));
+        w.fail(3, Error::Corrupt("second".into())); // higher index: ignored
         assert_eq!(w.claim_next(now), None, "no claims after failure");
         expect_block(&mut w);
         expect_block(&mut w);
@@ -357,6 +362,45 @@ mod tests {
             matches!(w.advance(), Next::Done),
             "reported once, then done"
         );
+    }
+
+    #[test]
+    fn lower_blocks_are_delivered_before_a_later_failure() {
+        let mut w = win(60, 10, 6);
+        let now = Instant::now();
+        for _ in 0..4 {
+            w.claim_next(now);
+        }
+        w.complete(0, data(&w, 0));
+        w.fail(3, Error::Corrupt("late".into()));
+        expect_block(&mut w);
+        assert!(
+            matches!(w.advance(), Next::Pending),
+            "block 1 is still in flight"
+        );
+        w.complete(1, data(&w, 1));
+        w.complete(2, data(&w, 2));
+        expect_block(&mut w);
+        expect_block(&mut w);
+        assert!(matches!(w.advance(), Next::Failed(_)));
+    }
+
+    #[test]
+    fn lowest_failing_index_wins() {
+        let mut w = win(60, 10, 6);
+        w.fail(4, Error::Corrupt("four".into()));
+        w.fail(1, Error::Corrupt("one".into()));
+        let now = Instant::now();
+        assert_eq!(w.claim_next(now), None);
+        let mut w2 = win(60, 10, 6);
+        w2.claim_next(now);
+        w2.claim_next(now);
+        w2.fail(1, Error::Corrupt("one".into()));
+        w2.fail(0, Error::Corrupt("zero".into()));
+        match w2.advance() {
+            Next::Failed(Error::Corrupt(m)) => assert_eq!(m, "zero"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

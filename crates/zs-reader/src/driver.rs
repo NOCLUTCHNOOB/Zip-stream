@@ -1,0 +1,632 @@
+//! Workers, hedging and the consumer side of the reader.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use zs_core::{ByteRange, Config, Error, RangeSource, Result};
+
+use crate::gate::ConnectionGate;
+use crate::window::{Next, Window};
+
+#[derive(Clone, Debug)]
+pub struct ReaderParams {
+    pub range: ByteRange,
+    pub block_size: u64,
+    /// `max(2, window_bytes / block_size)`.
+    pub window_blocks: usize,
+    /// Worker tasks, at most `cfg.connections`.
+    pub workers: usize,
+    /// A head block in flight this long is fetched a second time.
+    pub hedge_after: Duration,
+}
+
+impl ReaderParams {
+    pub fn from_config(range: ByteRange, cfg: &Config) -> Self {
+        Self {
+            range,
+            block_size: cfg.block_size,
+            window_blocks: ((cfg.window_bytes / cfg.block_size.max(1)) as usize).max(2),
+            workers: cfg.connections,
+            hedge_after: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReaderStats {
+    /// Peak bytes of claimed blocks (in flight or ready): the window's memory bound.
+    pub peak_buffered_bytes: u64,
+    /// Duplicate fetches started for a stalled head block.
+    pub hedges: u64,
+    pub blocks_fetched: u64,
+}
+
+struct Shared {
+    window: Mutex<Window>,
+    /// Wakes idle workers (`notify_waiters`, always used with `enable()` first).
+    work: Notify,
+    /// Wakes the consumer (`notify_one` stores a permit, so no wake-up is lost).
+    ready: Notify,
+    cancel: CancellationToken,
+    hedges: AtomicU64,
+    fetched: AtomicU64,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Window> {
+        self.window.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct OrderedRangeReader {
+    shared: Arc<Shared>,
+    /// Dropping the set aborts every task.
+    _tasks: JoinSet<()>,
+}
+
+impl OrderedRangeReader {
+    /// Starts the workers. Must be called inside a tokio runtime.
+    pub fn spawn(
+        src: Arc<dyn RangeSource>,
+        p: ReaderParams,
+        gate: ConnectionGate,
+        cancel: CancellationToken,
+    ) -> Self {
+        let window = Window::new(p.range, p.block_size, p.window_blocks);
+        let n_blocks = window.n_blocks();
+        let shared = Arc::new(Shared {
+            window: Mutex::new(window),
+            work: Notify::new(),
+            ready: Notify::new(),
+            cancel: cancel.child_token(),
+            hedges: AtomicU64::new(0),
+            fetched: AtomicU64::new(0),
+        });
+        let mut tasks = JoinSet::new();
+        if n_blocks > 0 {
+            for _ in 0..p.workers.clamp(1, n_blocks) {
+                tasks.spawn(worker(shared.clone(), src.clone(), gate.clone()));
+            }
+            tasks.spawn(hedger(shared.clone(), src, gate, p.hedge_after));
+        }
+        Self {
+            shared,
+            _tasks: tasks,
+        }
+    }
+
+    /// Next block in strictly ascending order, `None` at the end. After an error it returns
+    /// `None`.
+    pub async fn next_block(&mut self) -> Result<Option<Bytes>> {
+        loop {
+            // Register for wake-ups before looking at the state (no lost wake-up).
+            let ready = self.shared.ready.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            let next = self.shared.lock().advance();
+            match next {
+                Next::Block(b) => {
+                    self.shared.work.notify_waiters();
+                    return Ok(Some(b));
+                }
+                Next::Done => return Ok(None),
+                Next::Failed(e) => {
+                    self.shared.cancel.cancel(); // stop whatever is still running
+                    return Err(e);
+                }
+                Next::Pending => {}
+            }
+            if self.shared.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            tokio::select! {
+                _ = &mut ready => {}
+                _ = self.shared.cancel.cancelled() => {}
+            }
+        }
+    }
+
+    pub fn stats(&self) -> ReaderStats {
+        ReaderStats {
+            peak_buffered_bytes: self.shared.lock().peak_claimed_bytes(),
+            hedges: self.shared.hedges.load(Ordering::SeqCst),
+            blocks_fetched: self.shared.fetched.load(Ordering::SeqCst),
+        }
+    }
+}
+
+impl Drop for OrderedRangeReader {
+    fn drop(&mut self) {
+        self.shared.cancel.cancel();
+    }
+}
+
+async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: ConnectionGate) {
+    loop {
+        let notified = shared.work.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let claim = {
+            let mut w = shared.lock();
+            if w.is_failed() || shared.cancel.is_cancelled() {
+                return;
+            }
+            match w.claim_next(Instant::now()) {
+                Some(idx) => Some((idx, w.block_range(idx))),
+                None if w.exhausted() || w.is_done() => return,
+                None => None,
+            }
+        };
+        match claim {
+            Some((idx, range)) => fetch_block(&shared, &src, &gate, idx, range).await,
+            None => {
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = shared.cancel.cancelled() => return,
+                }
+            }
+        }
+    }
+}
+
+/// One extra task that duplicates a stalled head block. It never claims new blocks.
+async fn hedger(
+    shared: Arc<Shared>,
+    src: Arc<dyn RangeSource>,
+    gate: ConnectionGate,
+    after: Duration,
+) {
+    let tick = (after / 4).clamp(Duration::from_millis(10), Duration::from_millis(250));
+    loop {
+        tokio::select! {
+            _ = shared.cancel.cancelled() => return,
+            _ = tokio::time::sleep(tick) => {}
+        }
+        let claim = {
+            let mut w = shared.lock();
+            if w.is_failed() || w.is_done() {
+                return;
+            }
+            w.claim_hedge(Instant::now(), after)
+                .map(|idx| (idx, w.block_range(idx)))
+        };
+        if let Some((idx, range)) = claim {
+            shared.hedges.fetch_add(1, Ordering::SeqCst);
+            fetch_block(&shared, &src, &gate, idx, range).await;
+        }
+    }
+}
+
+/// Fetches one block and reports the result to the window. The gate permit is taken only
+/// after the block was claimed, so a worker never holds a permit while waiting for space.
+async fn fetch_block(
+    shared: &Shared,
+    src: &Arc<dyn RangeSource>,
+    gate: &ConnectionGate,
+    idx: usize,
+    range: ByteRange,
+) {
+    let permit = tokio::select! {
+        _ = shared.cancel.cancelled() => return,
+        p = gate.acquire() => match p {
+            Ok(p) => p,
+            Err(_) => return,
+        },
+    };
+    let result = tokio::select! {
+        _ = shared.cancel.cancelled() => return,
+        r = src.read_range(range) => r,
+    };
+    drop(permit);
+    let result = result.and_then(|b| {
+        if b.len() as u64 == range.len() {
+            Ok(b)
+        } else {
+            Err(Error::Network(format!(
+                "short read: got {} of {} bytes",
+                b.len(),
+                range.len()
+            )))
+        }
+    });
+    match result {
+        Ok(bytes) => {
+            shared.fetched.fetch_add(1, Ordering::SeqCst);
+            let accepted = shared.lock().complete(idx, bytes);
+            if accepted {
+                shared.ready.notify_one();
+            }
+        }
+        Err(e) => {
+            let mut w = shared.lock();
+            if w.release_copy(idx) {
+                return; // another copy of this block is still running
+            }
+            // In-flight blocks below this one keep running so they can still be delivered.
+            w.fail(idx, e);
+            drop(w);
+            shared.ready.notify_one();
+            shared.work.notify_waiters();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use std::io::Read;
+    use std::sync::atomic::AtomicUsize;
+    use zs_core::SourceIdentity;
+    use zs_testkit::fixtures::pseudo_random;
+    use zs_testkit::MemSource;
+
+    const KIB: u64 = 1024;
+
+    fn mix(a: u64, b: u64, c: u64) -> u64 {
+        let mut x =
+            a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ c;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        x ^ (x >> 29)
+    }
+
+    fn params(range: ByteRange, block: u64, window_blocks: usize, workers: usize) -> ReaderParams {
+        ReaderParams {
+            range,
+            block_size: block,
+            window_blocks,
+            workers,
+            hedge_after: Duration::from_secs(60),
+        }
+    }
+
+    async fn collect(mut r: OrderedRangeReader) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Some(b) = r.next_block().await? {
+            out.extend_from_slice(&b);
+        }
+        Ok(out)
+    }
+
+    /// Wraps `MemSource` with fault injection and concurrency tracking.
+    struct Wrap {
+        inner: MemSource,
+        fail_start: Option<u64>,
+        short_start: Option<u64>,
+        delay: Duration,
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+    }
+
+    impl Wrap {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                inner: MemSource::new(data),
+                fail_start: None,
+                short_start: None,
+                delay: Duration::ZERO,
+                active: AtomicUsize::new(0),
+                max_active: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RangeSource for Wrap {
+        fn identity(&self) -> &SourceIdentity {
+            self.inner.identity()
+        }
+        async fn read_range(&self, range: ByteRange) -> Result<Bytes> {
+            let a = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(a, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            let r = if Some(range.start) == self.fail_start {
+                Err(Error::Corrupt("injected".into()))
+            } else if Some(range.start) == self.short_start {
+                self.inner
+                    .read_range(range)
+                    .await
+                    .map(|b| b.slice(..b.len() - 1))
+            } else {
+                self.inner.read_range(range).await
+            };
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            r
+        }
+        async fn read_suffix(&self, n: u64) -> Result<Bytes> {
+            self.inner.read_suffix(n).await
+        }
+        async fn open_full_stream(&self) -> Result<zs_core::ByteStream> {
+            self.inner.open_full_stream().await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn output_equals_source_for_50_random_delay_seeds() {
+        let data = pseudo_random(1, 10 * 1024 * 1024);
+        let total = data.len() as u64;
+        for seed in 0..50u64 {
+            let src = Arc::new(MemSource::new(data.clone()).with_delay_hook(Arc::new(
+                move |r, prior| Duration::from_micros(mix(seed, r.start, prior as u64) % 3000),
+            )));
+            let r = OrderedRangeReader::spawn(
+                src.clone(),
+                params(ByteRange::new(0, total), 64 * KIB, 8, 8),
+                ConnectionGate::new(8),
+                CancellationToken::new(),
+            );
+            let stats_src = r.shared.clone();
+            let got = collect(r).await.unwrap();
+            assert!(got == data, "seed {seed}: output differs");
+            let peak = stats_src.lock().peak_claimed_bytes();
+            assert!(peak <= 8 * 64 * KIB, "seed {seed}: peak {peak}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn slow_consumer_applies_backpressure() {
+        let data = pseudo_random(2, 2 * 1024 * 1024);
+        let mut wrap = Wrap::new(data.clone());
+        wrap.delay = Duration::from_millis(1);
+        let src = Arc::new(wrap);
+        let mut r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 4, 8),
+            ConnectionGate::new(8),
+            CancellationToken::new(),
+        );
+        let mut out = Vec::new();
+        while let Some(b) = r.next_block().await.unwrap() {
+            out.extend_from_slice(&b);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(out == data);
+        assert!(
+            src.max_active.load(Ordering::SeqCst) <= 4,
+            "more fetches than window blocks"
+        );
+        assert!(r.stats().peak_buffered_bytes <= 4 * 64 * KIB);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn error_on_block_5_surfaces_after_blocks_0_to_4() {
+        let data = pseudo_random(3, 20 * 64 * 1024);
+        let mut wrap = Wrap::new(data.clone());
+        wrap.fail_start = Some(5 * 64 * KIB);
+        wrap.delay = Duration::from_millis(2);
+        let src = Arc::new(wrap);
+        let mut r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 8, 4),
+            ConnectionGate::new(4),
+            CancellationToken::new(),
+        );
+        for i in 0..5usize {
+            let b = r.next_block().await.unwrap().unwrap();
+            assert_eq!(&b[..], &data[i * 65536..(i + 1) * 65536], "block {i}");
+        }
+        assert!(matches!(r.next_block().await, Err(Error::Corrupt(_))));
+        assert!(
+            matches!(r.next_block().await, Ok(None)),
+            "fused after the error"
+        );
+        drop(r);
+        wait_for_strong_count(&src, 1).await;
+    }
+
+    async fn wait_for_strong_count<T>(a: &Arc<T>, want: usize) {
+        for _ in 0..200 {
+            if Arc::strong_count(a) == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("strong count is {}, wanted {want}", Arc::strong_count(a));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_reader_stops_all_tasks() {
+        let data = pseudo_random(4, 4 * 1024 * 1024);
+        let mut wrap = Wrap::new(data.clone());
+        wrap.delay = Duration::from_millis(5);
+        let src = Arc::new(wrap);
+        let mut r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 8, 8),
+            ConnectionGate::new(8),
+            CancellationToken::new(),
+        );
+        r.next_block().await.unwrap().unwrap();
+        assert!(Arc::strong_count(&src) > 1);
+        drop(r);
+        wait_for_strong_count(&src, 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stalled_head_block_is_hedged() {
+        let data = pseudo_random(5, 16 * 64 * 1024);
+        let src = Arc::new(
+            MemSource::new(data.clone()).with_delay_hook(Arc::new(|r, prior| {
+                if r.start == 0 && prior == 0 {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::ZERO
+                }
+            })),
+        );
+        let mut p = params(ByteRange::new(0, data.len() as u64), 64 * KIB, 8, 4);
+        p.hedge_after = Duration::from_millis(100);
+        let t = Instant::now();
+        let r = OrderedRangeReader::spawn(src, p, ConnectionGate::new(8), CancellationToken::new());
+        let shared = r.shared.clone();
+        let got = collect(r).await.unwrap();
+        assert!(got == data);
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(shared.hedges.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn empty_range_ends_at_once() {
+        let src = Arc::new(MemSource::new(vec![1; 100]));
+        let mut r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(10, 10), 64 * KIB, 4, 4),
+            ConnectionGate::new(4),
+            CancellationToken::new(),
+        );
+        assert!(r.next_block().await.unwrap().is_none());
+        assert_eq!(src.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn range_shorter_than_a_block_and_nonzero_start() {
+        let data = pseudo_random(6, 10_000);
+        let src = Arc::new(MemSource::new(data.clone()));
+        let r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(100, 300), 64 * KIB, 4, 4),
+            ConnectionGate::new(4),
+            CancellationToken::new(),
+        );
+        assert_eq!(collect(r).await.unwrap(), data[100..300]);
+        let r = OrderedRangeReader::spawn(
+            src,
+            params(ByteRange::new(1_000, 9_001), 700, 3, 5),
+            ConnectionGate::new(5),
+            CancellationToken::new(),
+        );
+        assert_eq!(collect(r).await.unwrap(), data[1_000..9_001]);
+    }
+
+    #[tokio::test]
+    async fn short_read_is_an_error_not_silent_truncation() {
+        let data = pseudo_random(7, 4 * 64 * 1024);
+        let mut wrap = Wrap::new(data.clone());
+        wrap.short_start = Some(64 * KIB);
+        let r = OrderedRangeReader::spawn(
+            Arc::new(wrap),
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 4, 2),
+            ConnectionGate::new(2),
+            CancellationToken::new(),
+        );
+        assert!(matches!(collect(r).await, Err(Error::Network(_))));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn gate_of_one_still_completes() {
+        let data = pseudo_random(8, 1024 * 1024);
+        let src = Arc::new(Wrap::new(data.clone()));
+        let r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 8, 4),
+            ConnectionGate::new(1),
+            CancellationToken::new(),
+        );
+        assert!(collect(r).await.unwrap() == data);
+        assert_eq!(src.max_active.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn window_smaller_than_worker_count_completes() {
+        let data = pseudo_random(9, 2 * 1024 * 1024);
+        let src = Arc::new(
+            MemSource::new(data.clone()).with_delay_hook(Arc::new(|r, p| {
+                Duration::from_micros(mix(9, r.start, p as u64) % 1500)
+            })),
+        );
+        let r = OrderedRangeReader::spawn(
+            src,
+            params(ByteRange::new(0, data.len() as u64), 64 * KIB, 2, 8),
+            ConnectionGate::new(8),
+            CancellationToken::new(),
+        );
+        assert!(collect(r).await.unwrap() == data);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn external_cancel_returns_cancelled() {
+        let mut wrap = Wrap::new(vec![0; 1024 * 1024]);
+        wrap.delay = Duration::from_secs(5);
+        let token = CancellationToken::new();
+        let mut r = OrderedRangeReader::spawn(
+            Arc::new(wrap),
+            params(ByteRange::new(0, 1024 * 1024), 64 * KIB, 4, 4),
+            ConnectionGate::new(4),
+            token.clone(),
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            token.cancel();
+        });
+        assert!(matches!(r.next_block().await, Err(Error::Cancelled)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stream_and_blocking_read_adapters_match_source() {
+        let data = pseudo_random(10, 700_000);
+        let src = Arc::new(MemSource::new(data.clone()));
+        let range = ByteRange::new(0, data.len() as u64);
+        let r = OrderedRangeReader::spawn(
+            src.clone(),
+            params(range, 64 * KIB, 4, 4),
+            ConnectionGate::new(4),
+            CancellationToken::new(),
+        );
+        let mut s = Box::pin(r.into_stream());
+        let mut via_stream = Vec::new();
+        while let Some(b) = s.next().await {
+            via_stream.extend_from_slice(&b.unwrap());
+        }
+        assert!(via_stream == data);
+
+        let r = OrderedRangeReader::spawn(
+            src,
+            params(range, 64 * KIB, 4, 4),
+            ConnectionGate::new(4),
+            CancellationToken::new(),
+        );
+        let handle = tokio::runtime::Handle::current();
+        let via_read = tokio::task::spawn_blocking(move || {
+            let mut rd = r.into_blocking_read(handle);
+            let mut out = Vec::new();
+            rd.read_to_end(&mut out).map(|_| out)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(via_read == data);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn blocking_read_wraps_errors_with_the_original() {
+        let mut wrap = Wrap::new(vec![3; 256 * 1024]);
+        wrap.fail_start = Some(0);
+        let r = OrderedRangeReader::spawn(
+            Arc::new(wrap),
+            params(ByteRange::new(0, 256 * 1024), 64 * KIB, 4, 2),
+            ConnectionGate::new(2),
+            CancellationToken::new(),
+        );
+        let handle = tokio::runtime::Handle::current();
+        let err = tokio::task::spawn_blocking(move || {
+            let mut buf = [0u8; 16];
+            r.into_blocking_read(handle).read(&mut buf).unwrap_err()
+        })
+        .await
+        .unwrap();
+        let inner = err.get_ref().and_then(|e| e.downcast_ref::<Error>());
+        assert!(matches!(inner, Some(Error::Corrupt(_))), "{err:?}");
+    }
+}

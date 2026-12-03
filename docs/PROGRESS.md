@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 4, step 1: `zs-reader/src/window.rs` pure state machine, tests first (needs `tokio`, `tokio-util`, `bytes`, `futures` added to zs-reader).
+Part 5, step 1: `zs-zip/src/bytes.rs` bounds-checked little-endian readers (tests first). Add `crc32fast`, `flate2`, `futures`, `tokio` to zs-zip as needed.
 
 ## Part log
 
@@ -24,7 +24,10 @@ Part 4, step 1: `zs-reader/src/window.rs` pure state machine, tests first (needs
 - Done: `Container` + `sniff` in zs-core (8 test fns, all signatures, tar at 257, truncated and short input). `zs-net::probe` with `ProbeOutcome::{Ranged, NoRange}`, `probe` and `probe_with(url, cfg, ClientOptions, cancel)`. `TestServer::add_redirect`. 9 probe tests. Workspace: zs-core 25, zs-net 33, zs-testkit 30 tests, stable over 3 runs.
 - Not done: nothing.
 - Gotchas: the probe sends one `Range: bytes=0-1023` GET (never HEAD). 429/5xx are turned into retryable errors inside the retry closure (returning them as Ok would skip the retry). For `NoRange`, `first_chunk` can be longer than 1 KiB (it is whole chunks read until at least 1 KiB); `first_chunk` + `rest` is the entire object. `ProbeOutcome` carries `#[allow(clippy::large_enum_variant)]`. `body_stream`, `map_reqwest` and `check_encoding` are now `pub(crate)` in `source.rs`. `zs-testkit` dev-dep on zs-net exists via the workspace; the server's redirect check runs before the file lookup.
-### Part 4: OrderedRangeReader (not started)
+### Part 4: OrderedRangeReader
+- Done: `window.rs` (pure state machine, 15 tests), `gate.rs` (`ConnectionGate`), `driver.rs` (`OrderedRangeReader::{spawn, next_block, stats}`, workers, hedger, 13 tests), `adapters.rs` (`into_stream`, `into_blocking_read` -> `BlockingReader`). 28 tests in zs-reader; the suite passed 20 consecutive runs with no failures. Adversarial review done, no defects found.
+- Not done: nothing.
+- Gotchas: `Window::next` was renamed `advance` (clippy `should_implement_trait`). `Window::fail(idx, err)` takes the block index: blocks below the failing one are still delivered, the lowest failing index wins, and the error is reported once, then the reader is fused (`Ok(None)`). `release_copy(idx)` tells whether a hedged twin is still running. Hedging is only for the head block (end-game hedging of any block is Part 13b). `peak_buffered_bytes` counts claimed (in flight + ready) bytes, so it is bounded by `window_blocks * block_size` exactly. `into_blocking_read` must only be used from `spawn_blocking` or a plain thread. Dropping the reader cancels its child token and aborts its tasks (checked through `Arc` strong counts). Hedge test timing uses real sleeps (100 ms threshold), so it can be sensitive on a very loaded machine.
 ### Part 5: ZIP directory parser (not started)
 ### Part 6: Path safety and disk sink (not started)
 ### Part 7: Mode A extractor (not started)

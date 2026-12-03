@@ -15,3 +15,7 @@
 | 2026-12-02 | 3 | `NoRange.first_chunk` may exceed 1 KiB; `first_chunk` + `rest` is the full object | Avoids splitting a chunk and re-chaining a stream |
 | 2026-12-02 | 3 | `Container` and `sniff` also recognise `Bzip2` (`BZh`), as in the contract list | Plan enum includes it |
 | 2026-12-02 | 3 | `ProbeOutcome` allows `clippy::large_enum_variant` | Signature fixed by the plan; one instance per run |
+| 2026-12-03 | 4 | `Window::next` named `advance` | clippy `should_implement_trait` under `-D warnings` |
+| 2026-12-03 | 4 | `Window::fail(idx, err)`: failure is tied to a block index; lower blocks are still delivered first | Matches the required test "error on block 5 surfaces after blocks 0 to 4" even with several workers |
+| 2026-12-03 | 4 | Added `ReaderParams::from_config(range, cfg)`, `ReaderStats.blocks_fetched`, and `BlockingReader` as the named return type of `into_blocking_read` | `impl Read` return type was not nameable by callers that store it |
+| 2026-12-03 | 4 | The reader fuses after an error (`next_block` returns `Ok(None)`) | Avoids a second error and makes `into_stream` terminate |

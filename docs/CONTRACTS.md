@@ -82,3 +82,21 @@ pub enum ProbeOutcome {
 pub async fn probe(url: &reqwest::Url, cfg: &Config, cancel: &CancellationToken) -> Result<ProbeOutcome>;
 pub async fn probe_with(url: &reqwest::Url, cfg: &Config, opts: ClientOptions, cancel: &CancellationToken) -> Result<ProbeOutcome>;
 ```
+
+## Added in Part 4 (zs-reader)
+
+```rust
+pub struct ReaderParams { pub range: ByteRange, pub block_size: u64, pub window_blocks: usize, pub workers: usize, pub hedge_after: Duration }
+impl ReaderParams { pub fn from_config(range: ByteRange, cfg: &Config) -> Self; } // hedge_after = 3 s
+pub struct ReaderStats { pub peak_buffered_bytes: u64, pub hedges: u64, pub blocks_fetched: u64 }
+#[derive(Clone)] pub struct ConnectionGate(/* Semaphore */);
+impl ConnectionGate { pub fn new(permits: usize) -> Self; pub async fn acquire(&self) -> Result<OwnedSemaphorePermit>; }
+pub struct OrderedRangeReader { /* private */ }
+impl OrderedRangeReader {
+    pub fn spawn(src: Arc<dyn RangeSource>, p: ReaderParams, gate: ConnectionGate, cancel: CancellationToken) -> Self;
+    pub async fn next_block(&mut self) -> Result<Option<Bytes>>;   // ascending; None at end and after an error
+    pub fn stats(&self) -> ReaderStats;
+    pub fn into_stream(self) -> impl Stream<Item = Result<Bytes>>;
+    pub fn into_blocking_read(self, handle: Handle) -> BlockingReader; // impl std::io::Read; errors are io::Error::other(zs_core::Error)
+}
+```
