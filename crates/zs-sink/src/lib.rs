@@ -1,11 +1,13 @@
 //! Everything that touches the destination directory. All extractors write through here.
 
+pub mod journal;
 pub mod limits;
 pub mod path;
 pub mod perm;
 pub mod space;
 pub mod writer;
 
+pub use journal::{check_header, Journal, JournalEntry, JournalHeader, JOURNAL_DIR};
 pub use limits::LimitTracker;
 pub use path::{check_windows_component, sanitize_entry_path, sanitize_entry_path_with, RelPath};
 pub use perm::{dos_to_system_time, symlink_target_is_safe};

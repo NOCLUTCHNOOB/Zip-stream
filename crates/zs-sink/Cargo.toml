@@ -9,6 +9,8 @@ publish.workspace = true
 crc32fast.workspace = true
 filetime = "0.2.30"
 fs4 = "1.1.1"
+serde.workspace = true
+serde_json.workspace = true
 zs-core.workspace = true
 
 [dev-dependencies]

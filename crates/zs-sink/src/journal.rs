@@ -1,0 +1,327 @@
+//! Resume journal: `<dest>/.zipstream/journal.jsonl`. A header line describing the remote
+//! object and the plan, then one line per entry that was completely written and verified.
+//! An entry is appended only after `EntryWriter::finish` succeeded, so a line in the journal
+//! always means "this file is complete".
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use zs_core::{Error, Result};
+
+/// Directory (inside the destination) that holds the journal. Archives may not use this name.
+pub const JOURNAL_DIR: &str = ".zipstream";
+const FILE: &str = "journal.jsonl";
+const FLUSH_EVERY: usize = 64;
+const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalHeader {
+    pub v: u32,
+    pub container: String,
+    pub total_len: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub entries: u64,
+    /// CRC32 over every entry's name, size and CRC.
+    pub plan_crc: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub i: usize,
+    pub name: String,
+    pub size: u64,
+    pub crc: u32,
+}
+
+/// Fails with `RemoteChanged` unless `new` describes the same remote object and plan as `old`.
+/// A strong ETag must match exactly; without one on both sides, size and Last-Modified must.
+pub fn check_header(old: &JournalHeader, new: &JournalHeader) -> Result<()> {
+    let same_object = match (&old.etag, &new.etag) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => old.total_len == new.total_len && old.last_modified == new.last_modified,
+        _ => false,
+    };
+    if old.v != new.v
+        || old.container != new.container
+        || !same_object
+        || old.total_len != new.total_len
+        || old.entries != new.entries
+        || old.plan_crc != new.plan_crc
+    {
+        return Err(Error::RemoteChanged);
+    }
+    Ok(())
+}
+
+struct State {
+    file: File,
+    unflushed: usize,
+    last_flush: Instant,
+}
+
+pub struct Journal {
+    dir: PathBuf,
+    durable: bool,
+    state: Mutex<State>,
+}
+
+fn io_err(msg: &str) -> Error {
+    Error::Io(std::io::Error::other(msg.to_string()))
+}
+
+impl Journal {
+    fn path_in(dir: &Path) -> PathBuf {
+        dir.join(FILE)
+    }
+
+    /// Creates (replacing any old one) the journal in `dir` and writes the header.
+    pub fn create(dir: &Path, header: &JournalHeader, durable: bool) -> Result<Journal> {
+        std::fs::create_dir_all(dir)?;
+        let mut file = File::create(Self::path_in(dir))?;
+        let line = serde_json::to_string(header).map_err(|e| io_err(&e.to_string()))?;
+        file.write_all(line.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        Ok(Journal {
+            dir: dir.to_path_buf(),
+            durable,
+            state: Mutex::new(State {
+                file,
+                unflushed: 0,
+                last_flush: Instant::now(),
+            }),
+        })
+    }
+
+    /// Reads an existing journal. `Ok(None)` when there is none or its header is unusable.
+    /// A torn final line (no trailing newline, or not valid JSON) is ignored.
+    pub fn load(dir: &Path) -> Result<Option<(JournalHeader, Vec<JournalEntry>)>> {
+        let path = Self::path_in(dir);
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut lines = BufReader::new(file).split(b'\n').peekable();
+        let Some(first) = lines.next() else {
+            return Ok(None);
+        };
+        let Ok(header) = serde_json::from_slice::<JournalHeader>(&first?) else {
+            return Ok(None);
+        };
+        let mut entries = Vec::new();
+        while let Some(line) = lines.next() {
+            let line = line?;
+            // The last element may be a torn line; everything before it is complete.
+            match serde_json::from_slice::<JournalEntry>(&line) {
+                Ok(e) => entries.push(e),
+                Err(_) if lines.peek().is_none() => break,
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(Some((header, entries)))
+    }
+
+    /// Opens an existing journal for appending, first cutting off a torn final line.
+    pub fn open_append(dir: &Path, durable: bool) -> Result<Journal> {
+        let path = Self::path_in(dir);
+        let bytes = std::fs::read(&path)?;
+        let keep = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+        let file = OpenOptions::new().append(true).open(&path)?;
+        if keep != bytes.len() {
+            file.set_len(keep as u64)?;
+        }
+        Ok(Journal {
+            dir: dir.to_path_buf(),
+            durable,
+            state: Mutex::new(State {
+                file,
+                unflushed: 0,
+                last_flush: Instant::now(),
+            }),
+        })
+    }
+
+    /// Records a finished entry. Call only after the file was completely written and checked.
+    pub fn append(&self, e: &JournalEntry) -> Result<()> {
+        let mut line = serde_json::to_string(e).map_err(|e| io_err(&e.to_string()))?;
+        line.push('\n');
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| io_err("journal lock poisoned"))?;
+        st.file.write_all(line.as_bytes())?;
+        st.unflushed += 1;
+        if self.durable {
+            st.file.sync_all()?;
+            st.unflushed = 0;
+            st.last_flush = Instant::now();
+        } else if st.unflushed >= FLUSH_EVERY || st.last_flush.elapsed() >= FLUSH_INTERVAL {
+            st.file.flush()?;
+            st.unflushed = 0;
+            st.last_flush = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Pushes buffered lines to the OS (call before returning an error to the user).
+    pub fn flush(&self) -> Result<()> {
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| io_err("journal lock poisoned"))?;
+        st.file.flush()?;
+        st.file.sync_data()?;
+        st.unflushed = 0;
+        st.last_flush = Instant::now();
+        Ok(())
+    }
+
+    /// Extraction succeeded: delete the journal and its directory.
+    pub fn finish(self) -> Result<()> {
+        let dir = self.dir.clone();
+        drop(self);
+        match std::fs::remove_file(Self::path_in(&dir)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Only removes the directory when nothing else lives there.
+        let _ = std::fs::remove_dir(&dir);
+        Ok(())
+    }
+
+    /// Deletes the journal file only (`--restart`); extracted files are never touched.
+    pub fn discard(dir: &Path) -> Result<()> {
+        match std::fs::remove_file(Self::path_in(dir)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hdr() -> JournalHeader {
+        JournalHeader {
+            v: 1,
+            container: "zip".into(),
+            total_len: 1000,
+            etag: Some("\"abc\"".into()),
+            last_modified: None,
+            entries: 3,
+            plan_crc: 77,
+        }
+    }
+
+    fn ent(i: usize) -> JournalEntry {
+        JournalEntry {
+            i,
+            name: format!("f{i}"),
+            size: 10,
+            crc: i as u32,
+        }
+    }
+
+    #[test]
+    fn append_then_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(JOURNAL_DIR);
+        let j = Journal::create(&dir, &hdr(), false).unwrap();
+        for i in 0..5 {
+            j.append(&ent(i)).unwrap();
+        }
+        j.flush().unwrap();
+        let (h, e) = Journal::load(&dir).unwrap().unwrap();
+        assert_eq!(h, hdr());
+        assert_eq!(e, (0..5).map(ent).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn missing_journal_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(Journal::load(d.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn torn_last_line_is_ignored_and_cut_on_append() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(JOURNAL_DIR);
+        let j = Journal::create(&dir, &hdr(), true).unwrap();
+        j.append(&ent(0)).unwrap();
+        j.append(&ent(1)).unwrap();
+        drop(j);
+        let p = dir.join(FILE);
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"{\"i\":2,\"name\":\"f2\",\"si").unwrap(); // power cut mid-line
+        drop(f);
+        let (_, e) = Journal::load(&dir).unwrap().unwrap();
+        assert_eq!(e.len(), 2);
+        let j = Journal::open_append(&dir, true).unwrap();
+        j.append(&ent(2)).unwrap();
+        drop(j);
+        let (_, e) = Journal::load(&dir).unwrap().unwrap();
+        assert_eq!(e, (0..3).map(ent).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn garbage_in_the_middle_or_header_is_unusable() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(JOURNAL_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "not json\n").unwrap();
+        assert!(Journal::load(&dir).unwrap().is_none());
+        let h = serde_json::to_string(&hdr()).unwrap();
+        let e = serde_json::to_string(&ent(0)).unwrap();
+        std::fs::write(dir.join(FILE), format!("{h}\ngarbage\n{e}\n")).unwrap();
+        assert!(Journal::load(&dir).unwrap().is_none());
+    }
+
+    #[test]
+    fn header_checks() {
+        let a = hdr();
+        assert!(check_header(&a, &a).is_ok());
+        let mut b = a.clone();
+        b.etag = Some("\"other\"".into());
+        assert!(matches!(check_header(&a, &b), Err(Error::RemoteChanged)));
+        let mut b = a.clone();
+        b.plan_crc = 78;
+        assert!(matches!(check_header(&a, &b), Err(Error::RemoteChanged)));
+        let mut b = a.clone();
+        b.total_len = 1001;
+        assert!(matches!(check_header(&a, &b), Err(Error::RemoteChanged)));
+        // No etag on either side: size and last-modified decide.
+        let mut x = a.clone();
+        x.etag = None;
+        x.last_modified = Some("Mon".into());
+        assert!(check_header(&x, &x).is_ok());
+        let mut y = x.clone();
+        y.last_modified = Some("Tue".into());
+        assert!(matches!(check_header(&x, &y), Err(Error::RemoteChanged)));
+        // An etag appearing or disappearing counts as a change.
+        assert!(matches!(check_header(&a, &x), Err(Error::RemoteChanged)));
+    }
+
+    #[test]
+    fn finish_removes_file_and_dir_but_discard_keeps_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(JOURNAL_DIR);
+        let j = Journal::create(&dir, &hdr(), false).unwrap();
+        j.finish().unwrap();
+        assert!(!dir.exists());
+        let j = Journal::create(&dir, &hdr(), false).unwrap();
+        drop(j);
+        Journal::discard(&dir).unwrap();
+        assert!(Journal::load(&dir).unwrap().is_none());
+        assert!(dir.exists());
+        Journal::discard(&dir).unwrap(); // idempotent
+    }
+}
