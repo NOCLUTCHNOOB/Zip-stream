@@ -1,0 +1,694 @@
+//! Mode A: entry-parallel extraction of a remote zip, straight to the final files.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use zs_core::{
+    ByteRange, ByteStream, Config, Error, ProgressEvent, ProgressSink, RangeSource, Result,
+    SourceIdentity,
+};
+use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
+use zs_sink::{
+    dos_to_system_time, sanitize_entry_path, DestRoot, LimitTracker, OpenMode, RelPath, SinkOptions,
+};
+
+use crate::decode::run_entry;
+use crate::plan::{EntryKind, Method, ZipEntryPlan, ZipPlan};
+
+pub struct ExtractOptions {
+    pub cfg: Config,
+    pub dest: PathBuf,
+    pub sink: SinkOptions,
+    pub progress: Arc<dyn ProgressSink>,
+    pub cancel: CancellationToken,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtractReport {
+    pub files: u64,
+    pub dirs: u64,
+    pub skipped: u64,
+    pub bytes_written: u64,
+    /// Range requests issued by the extraction (not counting planning).
+    pub requests: u64,
+}
+
+pub(crate) struct Prepared {
+    pub root: Arc<DestRoot>,
+    /// Entries that still need their data fetched, in offset order.
+    pub work: Vec<(ZipEntryPlan, RelPath)>,
+    pub files: u64,
+    pub dirs: u64,
+    pub skipped: u64,
+}
+
+/// Everything that can be decided and done before downloading a single data byte: validate
+/// every name, method and size (so a hostile archive writes nothing at all), create the
+/// directories and empty files, and skip symlinks with a warning.
+pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared> {
+    // Pass 1: no filesystem access, whole-archive validation.
+    let limits = LimitTracker::new(&opts.cfg);
+    let mut seen = HashSet::new();
+    let mut rels = Vec::with_capacity(plan.entries.len());
+    for e in &plan.entries {
+        let rel = sanitize_entry_path(&e.name)?;
+        if e.kind == EntryKind::File {
+            if let Method::Other(m) = e.method {
+                return Err(Error::Unsupported(format!("zip method {m} ({})", e.name)));
+            }
+            limits.check_entry(e.uncompressed_size, e.compressed_size)?;
+            if opts.sink.detect_case_collisions && !seen.insert(rel.to_unix_string().to_lowercase())
+            {
+                return Err(Error::UnsafePath(format!(
+                    "case collision or duplicate entry: {}",
+                    rel.to_unix_string()
+                )));
+            }
+        }
+        rels.push(rel);
+    }
+
+    // Pass 2: touch the filesystem.
+    let root = Arc::new(DestRoot::new(&opts.dest, opts.sink.clone())?);
+    let (mut files, mut dirs, mut skipped) = (0u64, 0u64, 0u64);
+    let mut work = Vec::new();
+    for (e, rel) in plan.entries.iter().zip(rels) {
+        match e.kind {
+            EntryKind::Dir => {
+                root.create_dir(&rel, e.unix_mode)?;
+                dirs += 1;
+            }
+            EntryKind::Symlink => {
+                skipped += 1;
+                opts.progress.on_event(ProgressEvent::Warning(format!(
+                    "skipped symlink {}",
+                    e.name
+                )));
+            }
+            EntryKind::File if e.uncompressed_size == 0 && e.compressed_size == 0 => {
+                let w = root.create_file(&rel, Some(0), OpenMode::CreateNew)?;
+                let mtime = dos_to_system_time(e.dos_time.0, e.dos_time.1);
+                w.finish(Some(e.crc32), mtime, e.unix_mode.filter(|m| m & 0o400 != 0))?;
+                files += 1;
+            }
+            EntryKind::File => work.push((e.clone(), rel)),
+        }
+    }
+    Ok(Prepared {
+        root,
+        work,
+        files,
+        dirs,
+        skipped,
+    })
+}
+
+/// Counts range requests made through it.
+struct CountingSource {
+    inner: Arc<dyn RangeSource>,
+    requests: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl RangeSource for CountingSource {
+    fn identity(&self) -> &SourceIdentity {
+        self.inner.identity()
+    }
+    async fn read_range(&self, range: ByteRange) -> Result<::bytes::Bytes> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_range(range).await
+    }
+    async fn read_suffix(&self, n: u64) -> Result<::bytes::Bytes> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_suffix(n).await
+    }
+    async fn open_full_stream(&self) -> Result<ByteStream> {
+        self.inner.open_full_stream().await
+    }
+}
+
+fn join_error(e: tokio::task::JoinError) -> Error {
+    Error::Io(std::io::Error::other(format!(
+        "extraction task failed: {e}"
+    )))
+}
+
+/// Extracts every entry of `plan`. One unit equals one entry in this part; each is fetched by
+/// its own `OrderedRangeReader` and decoded on a blocking thread straight into its final
+/// file. The first error cancels everything else and is returned.
+pub async fn extract_zip(
+    src: Arc<dyn RangeSource>,
+    plan: ZipPlan,
+    opts: ExtractOptions,
+) -> Result<ExtractReport> {
+    opts.cfg.validate()?;
+    opts.progress.on_event(ProgressEvent::Planned {
+        entries: plan.entries.len() as u64,
+        compressed: plan.total_compressed,
+        uncompressed: plan.total_uncompressed,
+    });
+    let prepared = prepare(&plan, &opts)?;
+    let counting = Arc::new(CountingSource {
+        inner: src,
+        requests: AtomicU64::new(0),
+    });
+    let source: Arc<dyn RangeSource> = counting.clone();
+    let gate = ConnectionGate::new(opts.cfg.connections);
+    let child = opts.cancel.child_token();
+    let handle = tokio::runtime::Handle::current();
+    let mut report = ExtractReport {
+        files: prepared.files,
+        dirs: prepared.dirs,
+        skipped: prepared.skipped,
+        ..ExtractReport::default()
+    };
+    let mut first_err: Option<Error> = None;
+    let mut set: JoinSet<Result<u64>> = JoinSet::new();
+
+    let record = |res: std::result::Result<Result<u64>, tokio::task::JoinError>,
+                  report: &mut ExtractReport,
+                  first_err: &mut Option<Error>| {
+        match res.map_err(join_error).and_then(|r| r) {
+            Ok(n) => {
+                report.files += 1;
+                report.bytes_written += n;
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    *first_err = Some(e);
+                }
+            }
+        }
+    };
+
+    for (entry, rel) in prepared.work {
+        // Keep at most `connections` entries in flight; reap one before starting the next.
+        while first_err.is_none() && set.len() >= opts.cfg.connections {
+            if let Some(res) = set.join_next().await {
+                record(res, &mut report, &mut first_err);
+            }
+        }
+        if first_err.is_some() {
+            break;
+        }
+        if opts.cancel.is_cancelled() {
+            first_err = Some(Error::Cancelled);
+            break;
+        }
+        let blocks = entry.span.len().div_ceil(opts.cfg.block_size.max(1)) as usize;
+        let params = ReaderParams {
+            range: entry.span,
+            block_size: opts.cfg.block_size,
+            window_blocks: 2,
+            workers: opts.cfg.connections.min(blocks).max(1),
+            hedge_after: Duration::from_secs(3),
+        };
+        let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
+        let root = prepared.root.clone();
+        let progress = opts.progress.clone();
+        let handle = handle.clone();
+        set.spawn(async move {
+            progress.on_event(ProgressEvent::EntryStarted {
+                path: entry.name.clone(),
+            });
+            let span_len = entry.span.len();
+            let name = entry.name.clone();
+            let n = tokio::task::spawn_blocking(move || {
+                let writer =
+                    root.create_file(&rel, Some(entry.uncompressed_size), OpenMode::CreateNew)?;
+                run_entry(reader.into_blocking_read(handle), &entry, writer)
+            })
+            .await
+            .map_err(join_error)??;
+            progress.on_event(ProgressEvent::BytesFetched(span_len));
+            progress.on_event(ProgressEvent::EntryDone {
+                path: name,
+                bytes: n,
+            });
+            Ok(n)
+        });
+        if first_err.is_some() {
+            break;
+        }
+    }
+    if first_err.is_some() {
+        child.cancel();
+    }
+    while let Some(res) = set.join_next().await {
+        record(res, &mut report, &mut first_err);
+    }
+    report.requests = counting.requests.load(Ordering::SeqCst);
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(report),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::plan_zip;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Mutex;
+    use zs_net::{probe_with, ClientOptions, HttpSource, ProbeOutcome};
+    use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_mixed, zip_stored};
+    use zs_testkit::{Behavior, MemSource, TestServer};
+
+    #[derive(Default)]
+    struct Collect(Mutex<Vec<ProgressEvent>>);
+    impl ProgressSink for Collect {
+        fn on_event(&self, ev: ProgressEvent) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+    impl Collect {
+        fn warnings(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    ProgressEvent::Warning(w) => Some(w.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    fn opts(dest: &Path, cfg: Config, progress: Arc<dyn ProgressSink>) -> ExtractOptions {
+        ExtractOptions {
+            cfg,
+            dest: dest.to_path_buf(),
+            sink: SinkOptions::default(),
+            progress,
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                let name = format!("{prefix}{}", e.file_name().to_string_lossy());
+                if e.file_type().unwrap().is_dir() {
+                    out.insert(format!("{name}/"), Vec::new());
+                    walk(&e.path(), &format!("{name}/"), out);
+                } else {
+                    out.insert(name, std::fs::read(e.path()).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, "", &mut out);
+        out
+    }
+
+    fn expected(files: &[(&str, Vec<u8>)]) -> BTreeMap<String, Vec<u8>> {
+        let mut m: BTreeMap<String, Vec<u8>> = files
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.clone()))
+            .collect();
+        // Implied parent directories.
+        for (n, _) in files {
+            let mut p = String::new();
+            let parts: Vec<&str> = n.split('/').collect();
+            for part in &parts[..parts.len() - 1] {
+                p.push_str(part);
+                p.push('/');
+                m.entry(p.clone()).or_default();
+            }
+        }
+        m
+    }
+
+    async fn serve(zip: Vec<u8>, b: Behavior) -> (TestServer, Arc<HttpSource>) {
+        let s = TestServer::start().await;
+        s.add_file("/f.zip", zip, b);
+        let url = reqwest::Url::parse(&s.url("/f.zip")).unwrap();
+        let out = probe_with(
+            &url,
+            &Config::default(),
+            ClientOptions {
+                force_http1: false,
+                no_proxy: true,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        match out {
+            ProbeOutcome::Ranged { source, .. } => (s, Arc::new(source)),
+            ProbeOutcome::NoRange { .. } => panic!("test server must support ranges here"),
+        }
+    }
+
+    async fn extract_remote(
+        src: Arc<HttpSource>,
+        dest: &Path,
+        cfg: Config,
+    ) -> Result<ExtractReport> {
+        let plan = plan_zip(&*src, &cfg).await?;
+        extract_zip(src, plan, opts(dest, cfg, Arc::new(Collect::default()))).await
+    }
+
+    fn three() -> Files {
+        vec![
+            ("a.txt", compressible(1, 40_000)),
+            ("sub/b.bin", pseudo_random(2, 9_000)),
+            ("sub/deep/c.txt", compressible(3, 1_234)),
+        ]
+    }
+
+    // ---- prepare ----
+
+    fn replace_all(b: &mut [u8], from: &[u8], to: &[u8]) {
+        assert_eq!(from.len(), to.len());
+        let mut i = 0;
+        while i + from.len() <= b.len() {
+            if &b[i..i + from.len()] == from {
+                b[i..i + from.len()].copy_from_slice(to);
+                i += from.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    async fn plan_mem(zip: &[u8]) -> ZipPlan {
+        plan_zip(&MemSource::new(zip.to_vec()), &Config::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn prepare_rejects_zip_slip_before_creating_anything() {
+        let mut z = zip_deflate(&[
+            ("ok.txt", b"fine".to_vec()),
+            ("xx/evil.txt", b"bad".to_vec()),
+        ]);
+        replace_all(&mut z, b"xx/evil.txt", b"../evil.txt");
+        let plan = plan_mem(&z).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let r = prepare(
+            &plan,
+            &opts(&dest, Config::default(), Arc::new(Collect::default())),
+        );
+        assert!(matches!(r, Err(Error::UnsafePath(_))));
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "not even the root exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_creates_dirs_and_empty_files_and_skips_symlinks() {
+        let z = zip_stored(&[
+            ("d/", vec![]),
+            ("d/empty.txt", vec![]),
+            ("real.txt", b"x".to_vec()),
+            ("link", b"target".to_vec()),
+        ]);
+        let mut plan = plan_mem(&z).await;
+        plan.entries
+            .iter_mut()
+            .find(|e| e.name == "link")
+            .unwrap()
+            .kind = EntryKind::Symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let progress = Arc::new(Collect::default());
+        let p = prepare(
+            &plan,
+            &opts(&tmp.path().join("o"), Config::default(), progress.clone()),
+        )
+        .unwrap();
+        assert_eq!((p.files, p.dirs, p.skipped), (1, 1, 1));
+        assert_eq!(p.work.len(), 1);
+        assert_eq!(p.work[0].0.name, "real.txt");
+        assert!(tmp.path().join("o/d").is_dir());
+        assert!(tmp.path().join("o/d/empty.txt").is_file());
+        assert!(!tmp.path().join("o/link").exists());
+        assert!(progress
+            .warnings()
+            .iter()
+            .any(|w| w.contains("symlink") && w.contains("link")));
+    }
+
+    #[tokio::test]
+    async fn prepare_rejects_unsupported_method_collisions_and_limits() {
+        let z = zip_stored(&[("a.txt", b"aaaa".to_vec()), ("b.txt", b"bbbb".to_vec())]);
+        let tmp = tempfile::tempdir().unwrap();
+        let try_it = |plan: &ZipPlan, cfg: Config, name: &str| {
+            let dest = tmp.path().join(name);
+            let r = prepare(plan, &opts(&dest, cfg, Arc::new(Collect::default())));
+            (r.map(|_| ()), dest.exists())
+        };
+
+        let mut plan = plan_mem(&z).await;
+        plan.entries[0].method = Method::Other(14);
+        let (r, created) = try_it(&plan, Config::default(), "m");
+        assert!(matches!(r, Err(Error::Unsupported(_))) && !created);
+
+        let mut plan = plan_mem(&z).await;
+        plan.entries[1].name = "A.TXT".into();
+        let (r, created) = try_it(&plan, Config::default(), "c");
+        assert!(matches!(r, Err(Error::UnsafePath(_))) && !created);
+
+        let plan = plan_mem(&z).await;
+        let cfg = Config {
+            max_entry_uncompressed: 3,
+            ..Config::default()
+        };
+        let (r, created) = try_it(&plan, cfg, "l");
+        assert!(matches!(r, Err(Error::LimitExceeded(_))) && !created);
+    }
+
+    // ---- end to end ----
+
+    #[tokio::test]
+    async fn three_file_deflate_zip_is_byte_identical() {
+        let files = three();
+        let (_s, src) = serve(zip_deflate(&files), Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = extract_remote(src, &tmp.path().join("o"), Config::default())
+            .await
+            .unwrap();
+        assert_eq!(r.files, 3);
+        assert_eq!(
+            r.bytes_written,
+            files.iter().map(|f| f.1.len() as u64).sum::<u64>()
+        );
+        assert_eq!(read_tree(&tmp.path().join("o")), expected(&files));
+    }
+
+    #[tokio::test]
+    async fn stored_only_and_mixed_archives() {
+        for zip in [zip_stored(&three()), zip_mixed(&three())] {
+            let (_s, src) = serve(zip, Behavior::default()).await;
+            let tmp = tempfile::tempdir().unwrap();
+            extract_remote(src, &tmp.path().join("o"), Config::default())
+                .await
+                .unwrap();
+            assert_eq!(read_tree(&tmp.path().join("o")), expected(&three()));
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_file_empty_directory_and_unicode_names() {
+        let files: Files = vec![
+            ("empty_dir/", vec![]),
+            ("zero.txt", vec![]),
+            ("caf\u{e9}/\u{65e5}\u{672c}.txt", compressible(4, 500)),
+        ];
+        let (_s, src) = serve(zip_deflate(&files), Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = extract_remote(src, &tmp.path().join("o"), Config::default())
+            .await
+            .unwrap();
+        assert_eq!((r.files, r.dirs), (2, 1));
+        assert_eq!(read_tree(&tmp.path().join("o")), expected(&files));
+    }
+
+    #[tokio::test]
+    async fn twenty_files_with_four_connections_use_about_one_request_each() {
+        let owned: Vec<(String, Vec<u8>)> = (0..20)
+            .map(|i| {
+                (
+                    format!("dir{}/file{i}.dat", i % 3),
+                    compressible(i, 1_000 + i as usize * 3_777),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, Vec<u8>)> =
+            owned.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+        let (s, src) = serve(zip_deflate(&files), Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            connections: 4,
+            ..Config::default()
+        };
+        let r = extract_remote(src, &tmp.path().join("o"), cfg)
+            .await
+            .unwrap();
+        assert_eq!(r.files, 20);
+        assert!(r.requests <= 20, "extraction used {} requests", r.requests);
+        assert!(
+            s.requests().len() <= 20 + 3,
+            "server saw {}",
+            s.requests().len()
+        );
+        assert_eq!(read_tree(&tmp.path().join("o")), expected(&files));
+    }
+
+    #[tokio::test]
+    async fn flipped_compressed_byte_fails_and_leaves_no_file() {
+        let mut z = zip_deflate(&three());
+        let plan = plan_mem(&z).await;
+        let e = plan.entries.iter().find(|e| e.name == "a.txt").unwrap();
+        let s = e.span.start as usize;
+        let hdr = 30
+            + u16::from_le_bytes([z[s + 26], z[s + 27]]) as usize
+            + u16::from_le_bytes([z[s + 28], z[s + 29]]) as usize;
+        let at = s + hdr + e.compressed_size as usize / 2;
+        z[at] ^= 0xFF;
+        let (_s, src) = serve(z, Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = extract_remote(src, &tmp.path().join("o"), Config::default()).await;
+        // Garbage may decode to fewer bytes (Corrupt/CRC) or more (the size guard stops it).
+        assert!(
+            matches!(
+                r,
+                Err(Error::Corrupt(_) | Error::CrcMismatch { .. } | Error::LimitExceeded(_))
+            ),
+            "{r:?}"
+        );
+        assert!(!tmp.path().join("o/a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn local_and_central_name_mismatch_is_corrupt() {
+        let mut z = zip_stored(&[("name_a.txt", b"data".to_vec())]);
+        let first = z.windows(10).position(|w| w == b"name_a.txt").unwrap();
+        z[first..first + 10].copy_from_slice(b"name_b.txt"); // local header only
+        let (_s, src) = serve(z, Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = extract_remote(src, &tmp.path().join("o"), Config::default()).await;
+        assert!(matches!(r, Err(Error::Corrupt(m)) if m.contains("mismatch")));
+        assert!(!tmp.path().join("o/name_a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn zip_slip_archive_writes_nothing_at_all() {
+        let mut z = zip_deflate(&[
+            ("ok.txt", b"fine".to_vec()),
+            ("xx/evil.txt", b"bad".to_vec()),
+        ]);
+        replace_all(&mut z, b"xx/evil.txt", b"../evil.txt");
+        let (_s, src) = serve(z, Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = extract_remote(src, &tmp.path().join("o"), Config::default()).await;
+        assert!(matches!(r, Err(Error::UnsafePath(_))), "{r:?}");
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "nothing beside or inside root"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_mid_run_returns_cancelled() {
+        let files: Files = vec![
+            ("a.bin", pseudo_random(5, 2_000_000)),
+            ("b.bin", pseudo_random(6, 2_000_000)),
+        ];
+        let b = Behavior {
+            throttle_bps: Some(400_000),
+            ..Behavior::default()
+        };
+        let (_s, src) = serve(zip_stored(&files), b).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let plan = plan_zip(&*src, &cfg).await.unwrap();
+        let o = opts(&tmp.path().join("o"), cfg, Arc::new(Collect::default()));
+        let token = o.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            token.cancel();
+        });
+        let r = extract_zip(src, plan, o).await;
+        assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+        assert!(!tmp.path().join("o/a.bin").exists() && !tmp.path().join("o/b.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn sixteen_mib_stored_entry_is_fetched_in_many_ranges_without_double_download() {
+        let big = pseudo_random(7, 16 * 1024 * 1024);
+        let files: Files = vec![("big.bin", big.clone())];
+        let zip = zip_stored(&files);
+        let zip_len = zip.len() as u64;
+        let (s, src) = serve(zip, Behavior::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            block_size: 1024 * 1024,
+            ..Config::default()
+        };
+        let r = extract_remote(src, &tmp.path().join("o"), cfg)
+            .await
+            .unwrap();
+        assert_eq!(r.files, 1);
+        assert!(std::fs::read(tmp.path().join("o/big.bin")).unwrap() == big);
+        let starts: std::collections::BTreeSet<String> = s
+            .requests_for("/f.zip")
+            .into_iter()
+            .filter_map(|q| q.range)
+            .map(|v| v.split('-').next().unwrap_or("").to_string())
+            .collect();
+        assert!(
+            starts.len() >= 8,
+            "only {} distinct range starts",
+            starts.len()
+        );
+        assert!(
+            s.bytes_served() <= zip_len + 100_000,
+            "served {} for a {zip_len} byte archive",
+            s.bytes_served()
+        );
+    }
+
+    #[tokio::test]
+    async fn range_less_server_is_reported_by_the_probe() {
+        let s = TestServer::start().await;
+        s.add_file(
+            "/f.zip",
+            zip_deflate(&three()),
+            Behavior {
+                ranges: false,
+                ..Behavior::default()
+            },
+        );
+        let url = reqwest::Url::parse(&s.url("/f.zip")).unwrap();
+        let out = probe_with(
+            &url,
+            &Config::default(),
+            ClientOptions {
+                force_http1: false,
+                no_proxy: true,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        // Mode A needs ranges; the CLI turns this into RangeUnsupported until Part 10 adds
+        // the single-stream fallback.
+        assert!(matches!(out, ProbeOutcome::NoRange { .. }));
+    }
+}

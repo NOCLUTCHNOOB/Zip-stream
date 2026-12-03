@@ -29,3 +29,7 @@
 | 2026-12-03 | 6 | Case-collision check uses `to_lowercase()` on the whole relative path, and also rejects exact duplicates | Simple and conservative; duplicate names are an error per the security suite |
 | 2026-12-03 | 6 | TOCTOU between symlink check and open accepted for now | Closing it needs `cap-std`/`openat`; scheduled for Part 16 |
 | 2026-12-03 | 6 | Dropped unfinished `EntryWriter` removes its file | One mechanism covers errors, cancellation and panics |
+| 2026-12-03 | 7 | `prepare` runs in two passes: validation with no filesystem access, then directories/empty files/symlink warnings | A zip-slip or over-limit archive must write nothing at all, including the destination root |
+| 2026-12-03 | 7 | Entry concurrency is capped by reaping a `JoinSet` when `len >= connections` instead of a second semaphore | One fewer primitive; the shared `ConnectionGate` still caps total requests |
+| 2026-12-03 | 7 | `run_entry(stream, entry, writer)` derives mtime and mode from the plan; owner-unreadable modes are not applied | Keeps the signature from the plan and avoids unreadable output files |
+| 2026-12-03 | 7 | zs-zip gains normal deps `tokio`, `tokio-util`, `flate2`, `bytes`, `async-trait`; dev-deps `zs-net`, `reqwest`, `tempfile` | Needed by the orchestration and the end-to-end tests |

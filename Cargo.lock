@@ -1878,6 +1878,7 @@ dependencies = [
  "bytes",
  "flate2",
  "futures",
+ "reqwest",
  "tempfile",
  "tokio",
  "tokio-util",

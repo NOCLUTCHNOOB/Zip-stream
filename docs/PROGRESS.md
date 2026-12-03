@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 7, step 1: `prepare` (pure plus filesystem, tests first) in `zs-zip/src/extract.rs`. zs-zip will need `tokio`, `tokio-util`, `crc32fast`, `flate2` as normal dependencies.
+Part 8, step 1: `zs-zip/src/units.rs` pure `make_units` (tests first). Also add `zs-testkit/src/synthetic.rs` (`SyntheticStoredZip`) for the 1 GiB entry test.
 
 ## Part log
 
@@ -36,7 +36,10 @@ Part 7, step 1: `prepare` (pure plus filesystem, tests first) in `zs-zip/src/ext
 - Done: `path.rs` (`RelPath`, `sanitize_entry_path`, `sanitize_entry_path_with(raw, windows_rules)`, `check_windows_component`), `writer.rs` (`DestRoot`, `SinkOptions`, `OpenMode`, `EntryWriter`), `limits.rs` (`LimitTracker`), `space.rs` (`available_space`, `preallocate` -> `Prealloc`), `perm.rs` (`dos_to_system_time`, `symlink_target_is_safe`). 28 tests, pass on Linux.
 - Not done: macOS and Windows CI results (CI has never run; no remote). The Windows-only name rules are tested on every OS through `sanitize_entry_path_with(.., true)`, but `DestRoot` has not been run on Windows. No symlink-creating function exists: symlink entries are to be skipped by callers, and only the safety check for the opt-in mode is provided.
 - Gotchas: an `EntryWriter` that is dropped before `finish` succeeds deletes its file, so every error path cleans up automatically (also on panic unwinding). `create_file` takes `expected: Option<u64>` (plan said `u64`). `resolve_file` records names for the case-collision check, so call it once per file per run (`create_file` does). `create_dir` keeps owner rwx (`| 0o700`) so later children can be written. Exact duplicate names are rejected through the same collision set. `finish` applies mode & 0o777 only on Unix. `dos_to_system_time` treats DOS local time as UTC. The remaining TOCTOU race between the symlink check and the open is accepted until Part 16 (cap-std).
-### Part 7: Mode A extractor (not started)
+### Part 7: Mode A extractor, core pipeline
+- Done: `local.rs` (`read_local_header`), `decode.rs` (`run_entry`, `io_to_error`), `extract.rs` (`prepare`, `extract_zip`, `ExtractOptions`, `ExtractReport`). 62 tests in zs-zip (13 new in extract, 8 in decode, 3 in local), stable over 8 consecutive runs. Real-server tests cover: byte-identical trees (deflate, stored, mixed), empty file and dir, unicode names, 20 files with 4 connections (`requests <= 20`), flipped byte, name mismatch, zip-slip writes nothing at all (not even the root), cancellation, a 16 MiB stored entry with 1 MiB blocks (>= 8 distinct range starts, `bytes_served <= archive + 100 KB`).
+- Not done: nothing for this part. Batching of small entries and big-entry tuning are Part 8; resume/journal is Part 9.
+- Gotchas: `prepare` validates every name, method and size in a first pass with no filesystem access, so a hostile archive never even creates the destination root. A corrupt deflate stream may decode to MORE than the declared size, so the error can be `LimitExceeded` instead of `Corrupt`/`CrcMismatch` (all three leave no file). `run_entry` drains the rest of its stream, so a shared stream stays aligned (Part 8 must wrap each entry in `take(span.len())`). In the tests, `rustfmt` reflows long assertions, so text-replacing code with `sed`/`replace` silently fails: edit the reflowed text instead. A zip-slip fixture is built by byte-replacing a same-length placeholder name. The probe returns `NoRange` (not an error) for a 200 reply; the CLI must map that to `RangeUnsupported` until Part 10 adds the fallback. `ExtractReport.requests` counts range requests made during extraction only. Local names are compared after lossy UTF-8 decoding (non-UTF-8 CP437 names compare consistently but are not transcoded).
 ### Part 8: Batching and large entries (not started)
 ### Part 9: Resume, disk pre-check, CLI (not started)
 ### Part 10: Mode B gzip/zstd/tar (not started)

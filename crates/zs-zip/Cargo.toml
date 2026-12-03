@@ -20,4 +20,5 @@ async-trait.workspace = true
 zs-testkit.workspace = true
 zs-net.workspace = true
 tempfile = "3"
+reqwest.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

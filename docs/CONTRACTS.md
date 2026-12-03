@@ -153,3 +153,14 @@ pub fn available_space(path: &Path) -> Result<u64>;
 pub fn dos_to_system_time(date: u16, time: u16) -> Option<SystemTime>;
 pub fn symlink_target_is_safe(link_dir: &RelPath, target: &str) -> bool;
 ```
+
+## Added in Part 7 (zs-zip)
+
+```rust
+pub struct ExtractOptions { pub cfg: Config, pub dest: PathBuf, pub sink: SinkOptions, pub progress: Arc<dyn ProgressSink>, pub cancel: CancellationToken }
+pub struct ExtractReport { pub files: u64, pub dirs: u64, pub skipped: u64, pub bytes_written: u64, pub requests: u64 }
+pub async fn extract_zip(src: Arc<dyn RangeSource>, plan: ZipPlan, opts: ExtractOptions) -> Result<ExtractReport>;
+pub fn run_entry<R: Read>(stream: R, entry: &ZipEntryPlan, writer: EntryWriter) -> Result<u64>; // stream starts at the local header
+pub fn read_local_header<R: Read>(r: &mut R, expected_name: &[u8]) -> Result<u64>;
+pub fn io_to_error(e: io::Error) -> Error;  // unwraps zs_core::Error carried inside io::Error
+```

@@ -4,9 +4,11 @@ pub mod bytes;
 pub mod central;
 pub mod decode;
 pub mod eocd;
+pub mod extract;
 pub mod local;
 pub mod plan;
 
 pub use decode::run_entry;
+pub use extract::{extract_zip, ExtractOptions, ExtractReport};
 pub use local::read_local_header;
 pub use plan::{build_plan, plan_zip, EntryKind, Method, ZipEntryPlan, ZipPlan};
