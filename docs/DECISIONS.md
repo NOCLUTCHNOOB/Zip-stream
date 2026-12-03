@@ -23,3 +23,9 @@
 | 2026-12-03 | 5 | `ZipEntryPlan.index` = position in offset order | Part 7 and the Part 9 journal iterate in offset order |
 | 2026-12-03 | 5 | Stored entries whose compressed and uncompressed sizes differ are rejected as `Corrupt` | Cannot be valid, and it blocks a size-confusion trick |
 | 2026-12-03 | 5 | zs-zip has dev-dependencies on `zs-testkit`, `zip`, `tokio`, `async-trait`, `bytes` only | Test-only; production deps stay core, reader, sink, futures |
+| 2026-12-03 | 6 | `create_file(rel, expected: Option<u64>, mode)` instead of `expected: u64` | Mode B single compressed files have no known size (Part 10) |
+| 2026-12-03 | 6 | `preallocate` returns `Prealloc::{Reserved, SparseFallback}` instead of `()` | Part 12 must warn when only a sparse `set_len` worked |
+| 2026-12-03 | 6 | Added `dos_to_system_time` and `sanitize_entry_path_with(raw, windows_rules)` | Part 7 needs the mtime conversion; Windows rules must be testable on Linux |
+| 2026-12-03 | 6 | Case-collision check uses `to_lowercase()` on the whole relative path, and also rejects exact duplicates | Simple and conservative; duplicate names are an error per the security suite |
+| 2026-12-03 | 6 | TOCTOU between symlink check and open accepted for now | Closing it needs `cap-std`/`openat`; scheduled for Part 16 |
+| 2026-12-03 | 6 | Dropped unfinished `EntryWriter` removes its file | One mechanism covers errors, cancellation and panics |

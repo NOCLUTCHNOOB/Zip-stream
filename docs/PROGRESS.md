@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 6, step 1: tests first for `sanitize_entry_path` in `zs-sink/src/path.rs`. Add `filetime` and `fs4` to zs-sink (check current crate APIs; fall back to `std` where noted in the plan).
+Part 7, step 1: `prepare` (pure plus filesystem, tests first) in `zs-zip/src/extract.rs`. zs-zip will need `tokio`, `tokio-util`, `crc32fast`, `flate2` as normal dependencies.
 
 ## Part log
 
@@ -32,7 +32,10 @@ Part 6, step 1: tests first for `sanitize_entry_path` in `zs-sink/src/path.rs`. 
 - Done: `bytes.rs` (checked LE readers), `eocd.rs` (find_eocd with comment-length check, Zip64 locator and record), `central.rs` (parse_central, Zip64 extra, encrypted rejection), `plan.rs` (`build_plan`, `plan_zip`, `ZipPlan`, `ZipEntryPlan`, `Method`, `EntryKind`). 37 tests in zs-zip. Every fixture plans in at most 3 requests (small zips: 1 request, under 100 KB; 70,000-entry Zip64 archive and a 2,000-entry archive with the directory outside the tail: at most 3).
 - Not done: nothing.
 - Gotchas: `ZipEntryPlan.index` is the position in offset order (not central-directory order); compare against the `zip` crate by name. `dos_time` holds `(date, time)`. Prepended data is detected when the directory range does not start with a CD header while it ends before the end record: `Unsupported("prepended data")`; a directory that lies beyond the end record is `Corrupt`. Stored entries with differing sizes are `Corrupt`. Entries under 1 MiB are exempt from the ratio check. Tests build hostile archives by patching bytes of real zips (helpers inside `plan.rs` tests). The `zip` crate's `large_file(true)` does not write a Zip64 end record, so a real Zip64 end record is built by `to_zip64_end` in the tests. zs-zip does not depend on the `bytes` crate (a local `bytes` module would clash with it), so `read_suffix` results are used through deref only.
-### Part 6: Path safety and disk sink (not started)
+### Part 6: Path safety and disk sink
+- Done: `path.rs` (`RelPath`, `sanitize_entry_path`, `sanitize_entry_path_with(raw, windows_rules)`, `check_windows_component`), `writer.rs` (`DestRoot`, `SinkOptions`, `OpenMode`, `EntryWriter`), `limits.rs` (`LimitTracker`), `space.rs` (`available_space`, `preallocate` -> `Prealloc`), `perm.rs` (`dos_to_system_time`, `symlink_target_is_safe`). 28 tests, pass on Linux.
+- Not done: macOS and Windows CI results (CI has never run; no remote). The Windows-only name rules are tested on every OS through `sanitize_entry_path_with(.., true)`, but `DestRoot` has not been run on Windows. No symlink-creating function exists: symlink entries are to be skipped by callers, and only the safety check for the opt-in mode is provided.
+- Gotchas: an `EntryWriter` that is dropped before `finish` succeeds deletes its file, so every error path cleans up automatically (also on panic unwinding). `create_file` takes `expected: Option<u64>` (plan said `u64`). `resolve_file` records names for the case-collision check, so call it once per file per run (`create_file` does). `create_dir` keeps owner rwx (`| 0o700`) so later children can be written. Exact duplicate names are rejected through the same collision set. `finish` applies mode & 0o777 only on Unix. `dos_to_system_time` treats DOS local time as UTC. The remaining TOCTOU race between the symlink check and the open is accepted until Part 16 (cap-std).
 ### Part 7: Mode A extractor (not started)
 ### Part 8: Batching and large entries (not started)
 ### Part 9: Resume, disk pre-check, CLI (not started)

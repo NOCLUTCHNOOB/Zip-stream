@@ -123,3 +123,33 @@ pub struct ZipPlan { pub entries: Vec<ZipEntryPlan>, pub cd: ByteRange, pub tota
 pub async fn plan_zip(src: &dyn RangeSource, cfg: &Config) -> Result<ZipPlan>;
 pub fn build_plan(raw: Vec<RawEntry>, cd: ByteRange, cfg: &Config) -> Result<ZipPlan>;
 ```
+
+## Added in Part 6 (zs-sink)
+
+```rust
+pub struct RelPath;  // components(), to_unix_string(), to_path_buf(), parent(), is_empty()
+pub fn sanitize_entry_path(raw: &str) -> Result<RelPath>;
+pub fn sanitize_entry_path_with(raw: &str, windows_rules: bool) -> Result<RelPath>;
+pub struct SinkOptions { pub detect_case_collisions: bool } // Default: true
+pub enum OpenMode { CreateNew, Truncate }
+pub struct DestRoot;
+impl DestRoot {
+    pub fn new(root: &Path, opts: SinkOptions) -> Result<Self>;
+    pub fn root(&self) -> &Path;
+    pub fn resolve_file(&self, rel: &RelPath) -> Result<PathBuf>;
+    pub fn create_dir(&self, rel: &RelPath, mode: Option<u32>) -> Result<()>;
+    pub fn create_file(&self, rel: &RelPath, expected: Option<u64>, mode: OpenMode) -> Result<EntryWriter>;
+}
+pub struct EntryWriter;
+impl EntryWriter {
+    pub fn write_all(&mut self, b: &[u8]) -> Result<()>;   // LimitExceeded past `expected`
+    pub fn finish(self, expected_crc: Option<u32>, mtime: Option<SystemTime>, mode: Option<u32>) -> Result<u64>;
+    pub fn written(&self) -> u64;
+}
+pub struct LimitTracker; // new(&Config), check_entry(declared, compressed), total_declared()
+pub enum Prealloc { Reserved, SparseFallback }
+pub fn preallocate(file: &File, len: u64) -> Result<Prealloc>;
+pub fn available_space(path: &Path) -> Result<u64>;
+pub fn dos_to_system_time(date: u16, time: u16) -> Option<SystemTime>;
+pub fn symlink_target_is_safe(link_dir: &RelPath, target: &str) -> bool;
+```
