@@ -20,6 +20,10 @@ pub struct Config {
     /// Uncompressed / compressed, per entry.
     pub max_ratio: u64,
     pub max_entries: u64,
+    /// Target size of one batched range request covering many small entries.
+    pub batch_target: u64,
+    /// Maximum number of extraction units (batches or large entries) in flight.
+    pub unit_concurrency: usize,
 }
 
 impl Default for Config {
@@ -35,6 +39,8 @@ impl Default for Config {
             max_total_uncompressed: 1024 * GIB,
             max_ratio: 2000,
             max_entries: 5_000_000,
+            batch_target: 8 * MIB,
+            unit_concurrency: 8,
         }
     }
 }
@@ -53,6 +59,12 @@ impl Config {
         }
         if self.window_bytes < self.block_size.saturating_mul(2) {
             return bad("window_bytes must be at least 2 * block_size");
+        }
+        if self.batch_target == 0 {
+            return bad("batch_target must be non-zero");
+        }
+        if self.unit_concurrency == 0 {
+            return bad("unit_concurrency must be at least 1");
         }
         Ok(())
     }
@@ -124,5 +136,22 @@ mod tests {
             ..Config::default()
         };
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn batch_defaults_and_validation() {
+        let c = Config::default();
+        assert_eq!(c.batch_target, 8 * MIB);
+        assert_eq!(c.unit_concurrency, 8);
+        let z = Config {
+            batch_target: 0,
+            ..Config::default()
+        };
+        assert!(z.validate().is_err());
+        let u = Config {
+            unit_concurrency: 0,
+            ..Config::default()
+        };
+        assert!(u.validate().is_err());
     }
 }
