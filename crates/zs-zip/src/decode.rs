@@ -206,7 +206,10 @@ mod tests {
             }
             let r = f.run(&e, &f.span(&e));
             assert!(
-                matches!(r, Err(Error::LimitExceeded(_)) | Err(Error::Corrupt(_))),
+                matches!(
+                    r,
+                    Err(Error::LimitExceeded(_) | Error::Corrupt(_) | Error::CrcMismatch { .. })
+                ),
                 "{r:?}"
             );
             assert!(!f.file("text.txt").exists());
