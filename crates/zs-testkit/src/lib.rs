@@ -5,6 +5,7 @@ pub mod fixtures;
 pub mod mem_source;
 pub mod range_parse;
 pub mod server;
+pub mod synthetic;
 
 pub use mem_source::MemSource;
 pub use range_parse::{parse_range_header, RangeParse};

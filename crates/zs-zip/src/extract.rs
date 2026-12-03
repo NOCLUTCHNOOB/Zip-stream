@@ -17,8 +17,8 @@ use zs_sink::{
     dos_to_system_time, sanitize_entry_path, DestRoot, LimitTracker, OpenMode, RelPath, SinkOptions,
 };
 
-use crate::decode::run_entry;
 use crate::plan::{EntryKind, Method, ZipEntryPlan, ZipPlan};
+use crate::units::{make_units, memory_plan, run_unit};
 
 pub struct ExtractOptions {
     pub cfg: Config,
@@ -138,9 +138,9 @@ fn join_error(e: tokio::task::JoinError) -> Error {
     )))
 }
 
-/// Extracts every entry of `plan`. One unit equals one entry in this part; each is fetched by
-/// its own `OrderedRangeReader` and decoded on a blocking thread straight into its final
-/// file. The first error cancels everything else and is returned.
+/// Extracts every entry of `plan`. Entries are grouped into units (small entries batched into
+/// one range request, large entries alone); each unit is fetched by its own
+/// `OrderedRangeReader` and decoded on a blocking thread straight into the final files. The first error cancels everything else and is returned.
 pub async fn extract_zip(
     src: Arc<dyn RangeSource>,
     plan: ZipPlan,
@@ -167,16 +167,18 @@ pub async fn extract_zip(
         skipped: prepared.skipped,
         ..ExtractReport::default()
     };
+    let units = make_units(prepared.work, opts.cfg.batch_target);
+    let mem = memory_plan(&opts.cfg, units.len());
     let mut first_err: Option<Error> = None;
-    let mut set: JoinSet<Result<u64>> = JoinSet::new();
+    let mut set: JoinSet<Result<(u64, u64)>> = JoinSet::new();
 
-    let record = |res: std::result::Result<Result<u64>, tokio::task::JoinError>,
+    let record = |res: std::result::Result<Result<(u64, u64)>, tokio::task::JoinError>,
                   report: &mut ExtractReport,
                   first_err: &mut Option<Error>| {
         match res.map_err(join_error).and_then(|r| r) {
-            Ok(n) => {
-                report.files += 1;
-                report.bytes_written += n;
+            Ok((files, bytes)) => {
+                report.files += files;
+                report.bytes_written += bytes;
             }
             Err(e) => {
                 if first_err.is_none() {
@@ -186,9 +188,9 @@ pub async fn extract_zip(
         }
     };
 
-    for (entry, rel) in prepared.work {
-        // Keep at most `connections` entries in flight; reap one before starting the next.
-        while first_err.is_none() && set.len() >= opts.cfg.connections {
+    for unit in units {
+        // Keep at most `mem.concurrency` units in flight; reap one before starting the next.
+        while first_err.is_none() && set.len() >= mem.concurrency {
             if let Some(res) = set.join_next().await {
                 record(res, &mut report, &mut first_err);
             }
@@ -200,11 +202,11 @@ pub async fn extract_zip(
             first_err = Some(Error::Cancelled);
             break;
         }
-        let blocks = entry.span.len().div_ceil(opts.cfg.block_size.max(1)) as usize;
+        let blocks = unit.range.len().div_ceil(opts.cfg.block_size.max(1)) as usize;
         let params = ReaderParams {
-            range: entry.span,
+            range: unit.range,
             block_size: opts.cfg.block_size,
-            window_blocks: 2,
+            window_blocks: mem.window_blocks.min(blocks.max(2)),
             workers: opts.cfg.connections.min(blocks).max(1),
             hedge_after: Duration::from_secs(3),
         };
@@ -213,28 +215,22 @@ pub async fn extract_zip(
         let progress = opts.progress.clone();
         let handle = handle.clone();
         set.spawn(async move {
-            progress.on_event(ProgressEvent::EntryStarted {
-                path: entry.name.clone(),
-            });
-            let span_len = entry.span.len();
-            let name = entry.name.clone();
-            let n = tokio::task::spawn_blocking(move || {
-                let writer =
-                    root.create_file(&rel, Some(entry.uncompressed_size), OpenMode::CreateNew)?;
-                run_entry(reader.into_blocking_read(handle), &entry, writer)
+            let fetched = unit.range.len();
+            let out = tokio::task::spawn_blocking(move || {
+                run_unit(
+                    reader.into_blocking_read(handle),
+                    &unit,
+                    &root,
+                    progress.as_ref(),
+                )
+                .map(|r| (r, progress))
             })
             .await
             .map_err(join_error)??;
-            progress.on_event(ProgressEvent::BytesFetched(span_len));
-            progress.on_event(ProgressEvent::EntryDone {
-                path: name,
-                bytes: n,
-            });
-            Ok(n)
+            let ((files, bytes), progress) = out;
+            progress.on_event(ProgressEvent::BytesFetched(fetched));
+            Ok((files, bytes))
         });
-        if first_err.is_some() {
-            break;
-        }
     }
     if first_err.is_some() {
         child.cancel();
