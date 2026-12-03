@@ -1,8 +1,12 @@
-//! ZIP support: directory parsing, planning and (later) entry-parallel extraction.
+//! ZIP support: directory parsing, planning and entry-parallel extraction.
 
 pub mod bytes;
 pub mod central;
+pub mod decode;
 pub mod eocd;
+pub mod local;
 pub mod plan;
 
+pub use decode::run_entry;
+pub use local::read_local_header;
 pub use plan::{build_plan, plan_zip, EntryKind, Method, ZipEntryPlan, ZipPlan};

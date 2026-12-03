@@ -10,10 +10,14 @@ zs-core.workspace = true
 zs-reader.workspace = true
 zs-sink.workspace = true
 futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+flate2.workspace = true
+bytes.workspace = true
+async-trait.workspace = true
 
 [dev-dependencies]
 zs-testkit.workspace = true
-tokio.workspace = true
-async-trait.workspace = true
-bytes.workspace = true
+zs-net.workspace = true
+tempfile = "3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
