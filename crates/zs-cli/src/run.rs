@@ -75,11 +75,15 @@ fn container_name(c: Container) -> &'static str {
 
 fn unsupported(c: Container) -> Error {
     let planned = match c {
-        Container::Gzip | Container::Zstd | Container::Tar => "Part 10",
         Container::Xz => "Part 11",
         Container::SevenZ => "Part 14",
         Container::Rar4 | Container::Rar5 => "Part 15",
-        Container::Bzip2 | Container::Raw | Container::Zip => "no plan yet",
+        Container::Gzip
+        | Container::Zstd
+        | Container::Tar
+        | Container::Bzip2
+        | Container::Raw
+        | Container::Zip => "no plan yet",
     };
     Error::Unsupported(format!(
         "{} archives are not supported yet (planned in {planned})",
@@ -182,22 +186,15 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
     let url = parse_url(&args.url)?;
     tracing::info!("probing {}", scrub(url.as_str()));
     let outcome = do_probe(&url, &cfg, args.no_proxy, &cancel).await?;
-    let source = match outcome {
-        // Until Part 10 adds the single-stream fallback, Mode A needs ranges.
-        ProbeOutcome::NoRange { .. } => return Err(Error::RangeUnsupported),
-        ProbeOutcome::Ranged {
-            source,
-            container: Container::Zip,
-            ..
-        } => source,
-        ProbeOutcome::Ranged { container, .. } => return Err(unsupported(container)),
+    let container = match &outcome {
+        ProbeOutcome::Ranged { container, .. } | ProbeOutcome::NoRange { container, .. } => {
+            *container
+        }
     };
-    let plan = plan_zip(&source, &cfg).await?;
-    tracing::info!("{} entries", plan.entries.len());
     let progress = CliProgress::new(std::io::stderr().is_terminal());
     let sink: Arc<dyn ProgressSink> = progress.clone();
     let opts = ExtractOptions {
-        cfg,
+        cfg: cfg.clone(),
         dest: args.dest,
         sink: SinkOptions::default(),
         progress: sink,
@@ -209,7 +206,20 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
         }),
         check_space: !args.no_space_check,
     };
-    let result = extract_zip(Arc::new(source), plan, opts).await;
+    let result = match (outcome, container) {
+        // Zip with ranges: entry-parallel Mode A.
+        (ProbeOutcome::Ranged { source, .. }, Container::Zip) => {
+            let plan = plan_zip(&source, &cfg).await?;
+            tracing::info!("{} entries", plan.entries.len());
+            extract_zip(Arc::new(source), plan, opts).await
+        }
+        // Zip without ranges (one stream), gzip, zstd and tar: Mode B.
+        (outcome, Container::Zip | Container::Gzip | Container::Zstd | Container::Tar) => {
+            let name = zs_stream::single_file_name(&url, container);
+            zs_stream::extract_stream(outcome, name, opts).await
+        }
+        (_, other) => return Err(unsupported(other)),
+    };
     progress.finish();
     let report = result?;
     println!(
@@ -257,9 +267,9 @@ mod tests {
 
     #[test]
     fn unsupported_names_the_part() {
-        let e = unsupported(Container::Gzip).to_string();
+        let e = unsupported(Container::Xz).to_string();
         assert!(
-            e.contains("not supported yet") && e.contains("Part 10"),
+            e.contains("not supported yet") && e.contains("Part 11"),
             "{e}"
         );
     }

@@ -561,3 +561,40 @@ async fn a_streamed_zip_with_a_traversal_name_or_bad_data_is_refused() {
     let r = run(&s, "/b.zip", &dest, Config::default(), "x").await;
     assert!(r.is_err(), "corruption must not pass");
 }
+
+/// Performance run: `cargo test --release -p zs-stream --test stream -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "performance run, needs about 1.5 GiB of RAM"]
+async fn a_224_mib_tar_gz_over_loopback() {
+    let files: Vec<(String, Vec<u8>)> = (0..28)
+        .map(|i| (format!("f{i:02}.bin"), pseudo_random(i as u64 + 1, 8 << 20)))
+        .collect();
+    let items: Vec<TarItem<'_>> = files
+        .iter()
+        .map(|(n, d)| TarItem::File(n.as_str(), d.clone()))
+        .collect();
+    let archive = tar_gz(&items);
+    let archive_len = archive.len();
+    drop(items);
+    let s = serve("/big.tar.gz", archive, Behavior::default()).await;
+    for conns in [8usize, 1] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let cfg = Config {
+            connections: conns,
+            ..Config::default()
+        };
+        let t = std::time::Instant::now();
+        let r = run(&s, "/big.tar.gz", &dest, cfg, "x").await.unwrap();
+        let el = t.elapsed();
+        println!(
+            "connections={conns}: {el:?}, {:.0} MiB/s compressed, {} requests, archive {} MiB",
+            archive_len as f64 / (1 << 20) as f64 / el.as_secs_f64(),
+            r.requests,
+            archive_len >> 20
+        );
+        assert_eq!(r.files, 28);
+        let t = tree(&dest);
+        assert_eq!(t["f13.bin"].as_deref(), Some(&files[13].1[..]));
+    }
+}

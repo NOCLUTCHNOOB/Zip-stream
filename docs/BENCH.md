@@ -27,3 +27,21 @@ extracted. Run from a cloud sandbox through its egress proxy (so absolute speeds
 Both trees are byte-identical to `unzip` of a separately downloaded copy (`diff -r`). Ctrl-C after 3 s with one
 connection exited 130 and left a 394-line journal; the rerun reported `393 resumed` and removed `.zipstream`.
 Also on a 2 MB ripgrep zip: identical to `unzip`.
+
+## Part 10: Mode B (2026-12-04)
+
+Real host (GitHub release asset, through the sandbox proxy; speeds are indicative only):
+`powershell-7.4.6-linux-x64.tar.gz`: 71,645,796 bytes compressed, 610 files + 49 dirs, 182,777,452 bytes extracted.
+
+| Run | Time | Requests |
+|---|---|---|
+| `--connections 8` | 1.53 s | 18 |
+| `--connections 1` | 6.46 s | 18 |
+
+Both trees are identical to `tar xzf` of a separately downloaded copy (`diff -r`). The plan's gate asks for a real
+tar.gz of at least 200 MB: not met on a real host here (`codeload.github.com` answers 403 through the proxy and no ranged
+200 MB tar.gz was found), so that size was run on loopback instead.
+
+Loopback, release build (`cargo test --release -p zs-stream --test stream -- --ignored --nocapture`):
+224 MiB tar.gz (28 incompressible files), 57 requests: 8 connections 0.26 s (850 MiB/s compressed), 1 connection
+0.20 s (1129 MiB/s). Loopback has no latency to hide, so this only measures orchestration and decode overhead.

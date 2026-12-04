@@ -47,3 +47,11 @@
 | 2026-12-04 | 9 | Test hooks are behind the `test-hooks` cargo feature of zs-zip, enabled only through zs-cli's dev-dependencies | Release binaries cannot be steered by environment variables |
 | 2026-12-04 | 9 | `zs-net` (outside the part's file list): `read_suffix` sends an explicit range; client adds roots from `SSL_CERT_FILE` | Found on a real host (501 for `bytes=-N`) and behind a re-signing proxy |
 | 2026-12-04 | 9 | Dependencies added: serde, serde_json (zs-sink); clap, indicatif, tracing-subscriber (zs-cli); assert_cmd (dev) | As the plan lists |
+| 2026-12-04 | 10 | `zs-stream` depends on `zs-zip` and reuses `ExtractOptions`/`ExtractReport`/`JournalOptions` and `decode::io_to_error` | One options type for the CLI; avoids a second error-mapping copy. `resumed_*` doubles as the plan's `bytes_skipped` |
+| 2026-12-04 | 10 | `extract_stream(outcome, name_hint, opts)` takes the output name for single files | The plan's two-argument form has no way to name `data.csv.gz`'s output |
+| 2026-12-04 | 10 | Extra file `zs-stream/src/meter.rs` | Limits for unplanned data are shared by tar, single-file and zip-stream paths |
+| 2026-12-04 | 10 | `zs-reader`: `StatsHandle`/`OrderedRangeReader::stats_handle` instead of `BlockingReader::stats` | The reader is boxed as `dyn Read`; a cloneable handle survives that |
+| 2026-12-04 | 10 | `zs_zip::CountingSource` made public; `resume::file_crc` made public | Reused by zs-stream |
+| 2026-12-04 | 10 | Tar journal entries store our own CRC32 | tar has none; lets `--verify` work for streams |
+| 2026-12-04 | 10 | Zip over a stream: no resume, data-descriptor zips unsupported | zip crate's stream reader needs sizes in the local header (checked: deflate with descriptors fails too) |
+| 2026-12-04 | 10 | Dependencies added: tar, zstd (workspace; zs-stream, zs-testkit), zip (zs-stream) | As the plan lists |

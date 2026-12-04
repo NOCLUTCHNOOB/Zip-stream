@@ -199,3 +199,18 @@ pub struct UnitCtx<'a> { pub root: &'a DestRoot, pub progress: &'a dyn ProgressS
 pub fn run_unit<R: Read>(stream: R, unit: &Unit, ctx: &UnitCtx<'_>) -> Result<(u64, u64)>;
 ```
 CLI: `zipstream extract <URL> <DEST> [--connections N] [--block-size S] [--window S] [--restart] [--verify] [--durable] [--no-space-check] [--no-proxy] [-v|-vv]`, `zipstream probe <URL>`. Exit codes: 0 ok, 1 error, 2 usage, 130 interrupted.
+
+## Added in Part 10 (zs-stream, zs-reader, zs-zip, zs-testkit)
+
+```rust
+// zs-stream
+pub async fn extract_stream(outcome: ProbeOutcome, name_hint: String, opts: ExtractOptions) -> Result<ExtractReport>;  // gzip, zstd, tar; zip only when the probe said NoRange
+pub fn single_file_name(url: &reqwest::Url, container: Container) -> String;
+pub fn open_stream(outcome: ProbeOutcome, cfg: &Config, cancel: &CancellationToken) -> OpenedStream;  // { reader, container, identity, stats: Option<StatsHandle>, counting: Option<Arc<CountingSource>> }
+pub fn make_decoder(container: Container, r: Reader) -> Result<Reader>;  pub fn detect_inner(r: Reader) -> io::Result<(Inner, Reader)>;  // Inner::{Tar, Single}
+pub struct Meter;  // produced(n, entry_so_far) -> Result<()>: ratio, entry/total caps, cancel, free space every 256 MiB
+// zs-reader: OrderedRangeReader::stats_handle() -> StatsHandle { get() -> ReaderStats }
+// zs-zip: pub struct CountingSource { new(Arc<dyn RangeSource>), requests() }, resume::file_crc(path) -> Option<u32>
+// zs-testkit::fixtures: tar(&[TarItem]), tar_gz, tar_zst, tar_raw_name(name, data), gzip, zstd_bytes, gzip_zeros(n), zip_streamed(entries, deflate); enum TarItem { File(&str, Vec<u8>), Dir(&str), Symlink(&str, &str) }
+```
+CLI routing: ranged zip -> Mode A; unranged zip, gzip, zstd, tar -> `extract_stream`; everything else "not supported yet (planned in Part N)".

@@ -335,7 +335,7 @@ async fn probe_prints_container_size_and_totals() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failures_have_clear_messages_and_exit_codes() {
-    // Server without range support.
+    // A zip on a server without range support is read from one stream.
     let files = fifty();
     let s = serve(
         zip_deflate(&as_refs(&files)),
@@ -346,25 +346,75 @@ async fn failures_have_clear_messages_and_exit_codes() {
     )
     .await;
     let tmp = tempfile::tempdir().unwrap();
-    let o = zipstream(extract_args(&s, &tmp.path().join("o"), &[]), vec![]).await;
-    assert_eq!(o.status.code(), Some(1));
-    assert!(
-        stderr(&o).contains("does not support ranges"),
-        "{}",
-        stderr(&o)
-    );
+    let dest = tmp.path().join("o");
+    let o = zipstream(extract_args(&s, &dest, &[]), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(tree(&dest), expected(&files));
+    assert_eq!(s.requests_for("/f.zip").len(), 1);
 
-    // Not a zip.
+    // A container that is not implemented yet (xz).
     let s = serve(
-        vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3],
+        vec![0xFD, b'7', b'z', b'X', b'Z', 0, 0, 0],
         Behavior::default(),
     )
     .await;
-    let o = zipstream(extract_args(&s, &tmp.path().join("g"), &[]), vec![]).await;
+    let o = zipstream(extract_args(&s, &tmp.path().join("x"), &[]), vec![]).await;
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("not supported yet"), "{}", stderr(&o));
 
     // Usage error.
     let o = zipstream(vec!["extract".into()], vec![]).await;
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tar_gz_tar_zst_and_single_gz_extract_through_the_cli() {
+    use zs_testkit::fixtures::{gzip, tar_gz, tar_zst, TarItem};
+    let items = || {
+        vec![
+            TarItem::Dir("top/"),
+            TarItem::File("top/a.txt", compressible(1, 30_000)),
+            TarItem::File("b.bin", pseudo_random(2, 4_000)),
+        ]
+    };
+    let want: BTreeMap<String, Vec<u8>> = [
+        ("top/a.txt".to_string(), compressible(1, 30_000)),
+        ("b.bin".to_string(), pseudo_random(2, 4_000)),
+    ]
+    .into();
+    for (path, bytes) in [
+        ("/f.tar.gz", tar_gz(&items())),
+        ("/f.tar.zst", tar_zst(&items())),
+    ] {
+        let s = TestServer::start().await;
+        s.add_file(path, bytes, Behavior::default());
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let args = vec![
+            "extract".to_string(),
+            "--no-proxy".into(),
+            s.url(path),
+            dest.display().to_string(),
+        ];
+        let o = zipstream(args, vec![]).await;
+        assert!(o.status.success(), "{path}: {}", stderr(&o));
+        assert_eq!(tree(&dest), want, "{path}");
+        assert!(!dest.join(".zipstream").exists());
+    }
+    let s = TestServer::start().await;
+    s.add_file("/notes.txt.gz", gzip(b"plain text"), Behavior::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let args = vec![
+        "extract".to_string(),
+        "--no-proxy".into(),
+        s.url("/notes.txt.gz"),
+        dest.display().to_string(),
+    ];
+    let o = zipstream(args, vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read(dest.join("notes.txt")).unwrap(),
+        b"plain text"
+    );
 }
