@@ -362,6 +362,10 @@ pub async fn extract_zip(
     }
     while let Some(res) = set.join_next().await {
         record(res, &mut report, &mut first_err);
+        if first_err.is_some() {
+            // A failure after the dispatch loop ended must stop the units still running.
+            child.cancel();
+        }
     }
     report.requests = counting.requests.load(Ordering::SeqCst);
     match first_err {

@@ -11,6 +11,6 @@ pub mod resume;
 pub mod units;
 
 pub use decode::run_entry;
-pub use extract::{extract_zip, ExtractOptions, ExtractReport};
+pub use extract::{extract_zip, ExtractOptions, ExtractReport, JournalOptions};
 pub use local::read_local_header;
 pub use plan::{build_plan, plan_zip, EntryKind, Method, ZipEntryPlan, ZipPlan};

@@ -17,6 +17,19 @@ zs-sink.workspace = true
 zs-zip.workspace = true
 zs-stream.workspace = true
 zs-raw.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 
 [dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"
 zs-testkit.workspace = true
+# Enables the ZIPSTREAM_TEST_* environment hooks in the binary the tests run.
+zs-zip = { workspace = true, features = ["test-hooks"] }

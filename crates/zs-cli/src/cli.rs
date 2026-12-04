@@ -1,0 +1,115 @@
+//! Command-line definition.
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "zipstream",
+    version,
+    about = "Extract remote archives while downloading them, without ever storing the archive"
+)]
+pub struct Cli {
+    /// More logging: -v info, -vv debug.
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    pub verbose: u8,
+    #[command(subcommand)]
+    pub cmd: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Download and extract an archive straight into a directory.
+    Extract(ExtractArgs),
+    /// Show what a URL is (container, size, entries) without extracting.
+    Probe(ProbeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ExtractArgs {
+    pub url: String,
+    pub dest: PathBuf,
+    #[arg(long, default_value_t = 8)]
+    pub connections: usize,
+    #[arg(long, default_value = "4MiB", value_parser = parse_size)]
+    pub block_size: u64,
+    #[arg(long, default_value = "128MiB", value_parser = parse_size)]
+    pub window: u64,
+    /// Ignore an earlier interrupted run and extract everything again (files are overwritten).
+    #[arg(long)]
+    pub restart: bool,
+    /// Re-hash files from an earlier run before skipping them.
+    #[arg(long)]
+    pub verify: bool,
+    /// Flush the resume journal to disk after every entry.
+    #[arg(long)]
+    pub durable: bool,
+    /// Do not check free disk space before starting.
+    #[arg(long)]
+    pub no_space_check: bool,
+    /// Ignore proxy environment variables (useful for local servers).
+    #[arg(long)]
+    pub no_proxy: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ProbeArgs {
+    pub url: String,
+    #[arg(long)]
+    pub no_proxy: bool,
+}
+
+/// Parses `4MiB`, `128M`, `1GiB`, `512KiB`, `1024` (binary units, case-insensitive).
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    let t = s.trim();
+    let split = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let n: u64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        _ => return Err(format!("unknown size unit in: {s}")),
+    };
+    n.checked_mul(mult)
+        .ok_or_else(|| format!("size too large: {s}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("4MiB").unwrap(), 4 << 20);
+        assert_eq!(parse_size("128m").unwrap(), 128 << 20);
+        assert_eq!(parse_size("1GiB").unwrap(), 1 << 30);
+        assert_eq!(parse_size("512 KiB").unwrap(), 512 << 10);
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert!(parse_size("MiB").is_err());
+        assert!(parse_size("4XB").is_err());
+        assert!(parse_size("99999999999GiB").is_err());
+    }
+
+    #[test]
+    fn clap_definition_is_consistent() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn defaults() {
+        let c = Cli::try_parse_from(["zipstream", "extract", "http://x/a.zip", "out"]).unwrap();
+        let Command::Extract(a) = c.cmd else {
+            panic!("extract expected")
+        };
+        assert_eq!(
+            (a.connections, a.block_size, a.window),
+            (8, 4 << 20, 128 << 20)
+        );
+        assert!(!a.restart && !a.verify && !a.durable && !a.no_space_check);
+        assert!(Cli::try_parse_from(["zipstream", "extract", "only-one-arg"]).is_err());
+    }
+}
