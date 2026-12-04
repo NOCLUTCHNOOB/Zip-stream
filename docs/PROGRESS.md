@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 11, step 1: xz support (Mode B with xz; see the plan). In `zs-cli/src/run.rs` xz currently ends in `unsupported()` ("planned in Part 11"); route it to `zs_stream::extract_stream` once `decode.rs` has an xz decoder, and update `unsupported()` and the e2e test that uses xz magic as its example of an unsupported container (use 7z/rar then).
+Part 12 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH xz number is from a 2-core sandbox.
 
 ## Part log
 
@@ -58,3 +58,8 @@ Part 11, step 1: xz support (Mode B with xz; see the plan). In `zs-cli/src/run.r
 ### Part 14: 7z (not started)
 ### Part 15: RAR (not started)
 ### Part 16: Hardening and release (not started)
+
+### Part 11: xz and block-parallel decoding
+- Done: sequential xz; `OrderedMap`; xz index parser and independent block decoder; seekable zstd table; `parallel.rs` (parallel only with >=2 blocks and max block <= 64 MiB, else sequential with a Warning); xz routed in the CLI with `--decode-threads`; fixtures; 6 integration tests + 1 e2e; README build note (liblzma needs a C compiler).
+- Not done: real multi-core timing (BENCH has a 2-core loopback figure only).
+- Gotchas: probe may fully consume a short body, so `body_stream` is now fused; `StreamReader` is fused too (xz decoder reads past EOF).

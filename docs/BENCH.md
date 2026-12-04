@@ -45,3 +45,10 @@ tar.gz of at least 200 MB: not met on a real host here (`codeload.github.com` an
 Loopback, release build (`cargo test --release -p zs-stream --test stream -- --ignored --nocapture`):
 224 MiB tar.gz (28 incompressible files), 57 requests: 8 connections 0.26 s (850 MiB/s compressed), 1 connection
 0.20 s (1129 MiB/s). Loopback has no latency to hide, so this only measures orchestration and decode overhead.
+
+## Part 11: block-parallel xz (loopback, 2-core sandbox, release build)
+
+64 MiB of highly compressible text in 4 MiB xz blocks (archive 5 MiB):
+decode_threads=1 326 ms, decode_threads=4 237 ms (1.4x; the machine has only 2 cores and
+the data decodes very fast, so this under-states the gain). Re-run on a real multi-core
+host with a large .tar.xz before relying on the number. Test: `xz_threads_1_vs_4` (ignored).

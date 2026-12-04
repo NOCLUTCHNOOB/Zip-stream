@@ -55,3 +55,8 @@
 | 2026-12-04 | 10 | Tar journal entries store our own CRC32 | tar has none; lets `--verify` work for streams |
 | 2026-12-04 | 10 | Zip over a stream: no resume, data-descriptor zips unsupported | zip crate's stream reader needs sizes in the local header (checked: deflate with descriptors fails too) |
 | 2026-12-04 | 10 | Dependencies added: tar, zstd (workspace; zs-stream, zs-testkit), zip (zs-stream) | As the plan lists |
+| 2026-12-04 | 11 | `Config.decode_threads` (default min(cpus,4)) and CLI `--decode-threads` | Plan says threads = min(cpus, 4); needs to be tunable for the timing gate |
+| 2026-12-04 | 11 | Dependency added: liblzma 0.4 (default-features=false) | xz decoding; needs a C compiler, noted in README |
+| 2026-12-04 | 11 | `source::open_stream` is async and takes `Taps`; returns `OpenedStream{decoded, notes,..}` | Parallel path yields already-decoded bytes and needs a tail read before choosing |
+| 2026-12-04 | 11 | Extra files `xz.rs`, `zstd_seekable.rs`, `parallel.rs`, `zs-reader/src/ordered_map.rs` | Parsing, choice logic and the ordered map are separately testable |
+| 2026-12-04 | 11 | `zs-net` `body_stream` fused | Probe can hit end-of-body before handing `rest` on |

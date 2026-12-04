@@ -837,3 +837,32 @@ async fn a_plain_xz_file_is_named_from_the_url_and_works_without_ranges() {
     assert_eq!(tree(&d2), multi_expected());
     assert_eq!(s.requests_for("/a.tar.xz").len(), 1);
 }
+
+/// `cargo test --release -p zs-stream --test stream xz_threads -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "performance run"]
+async fn xz_threads_1_vs_4() {
+    use zs_testkit::fixtures::tar_xz_multiblock;
+    let files: Vec<(String, Vec<u8>)> = (0..8)
+        .map(|i| (format!("f{i}.txt"), compressible(i as u64 + 1, 8 << 20)))
+        .collect();
+    let items: Vec<TarItem<'_>> = files
+        .iter()
+        .map(|(n, d)| TarItem::File(n.as_str(), d.clone()))
+        .collect();
+    let archive = tar_xz_multiblock(&items, 4 << 20);
+    println!("archive {} MiB", archive.len() >> 20);
+    let s = serve("/b.tar.xz", archive, Behavior::default()).await;
+    for threads in [1usize, 4] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            decode_threads: threads,
+            ..Config::default()
+        };
+        let t = std::time::Instant::now();
+        run(&s, "/b.tar.xz", &tmp.path().join("o"), cfg, "x")
+            .await
+            .unwrap();
+        println!("threads={threads}: {:?}", t.elapsed());
+    }
+}
