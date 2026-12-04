@@ -11,6 +11,9 @@ axum = "0.8.9"
 bytes.workspace = true
 futures.workspace = true
 tokio.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zstd.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 zs-core.workspace = true
 

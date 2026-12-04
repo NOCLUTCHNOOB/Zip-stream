@@ -10,5 +10,5 @@ pub mod gate;
 pub mod window;
 
 pub use adapters::BlockingReader;
-pub use driver::{OrderedRangeReader, ReaderParams, ReaderStats};
+pub use driver::{OrderedRangeReader, ReaderParams, ReaderStats, StatsHandle};
 pub use gate::ConnectionGate;

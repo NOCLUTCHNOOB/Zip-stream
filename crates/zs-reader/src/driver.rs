@@ -132,6 +132,25 @@ impl OrderedRangeReader {
     }
 
     pub fn stats(&self) -> ReaderStats {
+        self.stats_handle().get()
+    }
+
+    /// A cloneable view of the statistics that stays usable after the reader has been moved
+    /// (for example into a blocking adapter).
+    pub fn stats_handle(&self) -> StatsHandle {
+        StatsHandle {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct StatsHandle {
+    shared: Arc<Shared>,
+}
+
+impl StatsHandle {
+    pub fn get(&self) -> ReaderStats {
         ReaderStats {
             peak_buffered_bytes: self.shared.lock().peak_claimed_bytes(),
             hedges: self.shared.hedges.load(Ordering::SeqCst),

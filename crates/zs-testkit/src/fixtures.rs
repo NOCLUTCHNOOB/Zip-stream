@@ -88,6 +88,93 @@ pub fn zip64(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     build_zip(entries, |_| CompressionMethod::Deflated, true)
 }
 
+/// One entry of a tar fixture.
+pub enum TarItem<'a> {
+    File(&'a str, Vec<u8>),
+    Dir(&'a str),
+    Symlink(&'a str, &'a str),
+}
+
+/// Plain (uncompressed) tar. Long names use GNU long-name headers; the `tar` crate chooses.
+pub fn tar(items: &[TarItem<'_>]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for it in items {
+        match it {
+            TarItem::File(name, data) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(data.len() as u64);
+                h.set_mode(0o644);
+                h.set_mtime(1_700_000_000);
+                b.append_data(&mut h, name, data.as_slice())
+                    .expect("fixture: tar file");
+            }
+            TarItem::Dir(name) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Directory);
+                h.set_size(0);
+                h.set_mode(0o755);
+                h.set_mtime(1_700_000_000);
+                b.append_data(&mut h, name, std::io::empty())
+                    .expect("fixture: tar dir");
+            }
+            TarItem::Symlink(name, target) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Symlink);
+                h.set_size(0);
+                h.set_mode(0o777);
+                b.append_link(&mut h, name, target)
+                    .expect("fixture: tar link");
+            }
+        }
+    }
+    b.into_inner().expect("fixture: tar finish")
+}
+
+/// A tar whose single file has exactly this raw name (the `tar` crate refuses `..` and
+/// absolute names, so the header is written by hand).
+pub fn tar_raw_name(name: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..name.len()].copy_from_slice(name);
+    h.set_size(data.len() as u64);
+    h.set_mode(0o644);
+    h.set_entry_type(tar::EntryType::Regular);
+    h.set_cksum();
+    let mut b = tar::Builder::new(Vec::new());
+    b.append(&h, data).expect("fixture: tar raw");
+    b.into_inner().expect("fixture: tar finish")
+}
+
+pub fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).expect("fixture: gzip write");
+    e.finish().expect("fixture: gzip finish")
+}
+
+pub fn zstd_bytes(data: &[u8]) -> Vec<u8> {
+    zstd::stream::encode_all(data, 3).expect("fixture: zstd")
+}
+
+pub fn tar_gz(items: &[TarItem<'_>]) -> Vec<u8> {
+    gzip(&tar(items))
+}
+
+pub fn tar_zst(items: &[TarItem<'_>]) -> Vec<u8> {
+    zstd_bytes(&tar(items))
+}
+
+/// `n` zero bytes gzip-compressed without holding them all in memory.
+pub fn gzip_zeros(n: u64) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    let chunk = vec![0u8; 1 << 20];
+    let mut left = n;
+    while left > 0 {
+        let k = left.min(chunk.len() as u64) as usize;
+        e.write_all(&chunk[..k]).expect("fixture: gzip zeros");
+        left -= k as u64;
+    }
+    e.finish().expect("fixture: gzip finish")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +233,27 @@ mod tests {
     fn stored_zip_is_bigger_than_deflated_for_compressible_data() {
         let entries = vec![("a", compressible(3, 100_000))];
         assert!(zip_stored(&entries).len() > zip_deflate(&entries).len());
+    }
+
+    #[test]
+    fn tar_and_compressed_fixtures_read_back() {
+        let items = [
+            TarItem::Dir("d/"),
+            TarItem::File("d/a.txt", compressible(1, 3000)),
+            TarItem::Symlink("link", "d/a.txt"),
+        ];
+        let t = tar(&items);
+        let mut a = tar::Archive::new(&t[..]);
+        assert_eq!(a.entries().unwrap().count(), 3);
+        let g = tar_gz(&items);
+        assert_eq!(&g[..2], &[0x1f, 0x8b]);
+        let z = tar_zst(&items);
+        assert_eq!(&z[..4], &[0x28, 0xb5, 0x2f, 0xfd]);
+        assert_eq!(zstd::stream::decode_all(&z[..]).unwrap(), t);
+        assert!(gzip_zeros(10 << 20).len() < 50_000);
+        let bad = tar_raw_name(b"../evil", b"x");
+        let mut a = tar::Archive::new(&bad[..]);
+        let e = a.entries().unwrap().next().unwrap().unwrap();
+        assert_eq!(&*e.path_bytes(), b"../evil");
     }
 }

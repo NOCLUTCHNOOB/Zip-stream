@@ -186,9 +186,23 @@ fn fake_free_space() -> Option<u64> {
 }
 
 /// Counts range requests made through it.
-struct CountingSource {
+pub struct CountingSource {
     inner: Arc<dyn RangeSource>,
     requests: AtomicU64,
+}
+
+impl CountingSource {
+    pub fn new(inner: Arc<dyn RangeSource>) -> Self {
+        Self {
+            inner,
+            requests: AtomicU64::new(0),
+        }
+    }
+
+    /// Range requests (including suffix reads) made so far.
+    pub fn requests(&self) -> u64 {
+        self.requests.load(Ordering::SeqCst)
+    }
 }
 
 #[async_trait::async_trait]
@@ -272,10 +286,7 @@ pub async fn extract_zip(
         (remaining.len() != all_data).then_some(&remaining_set),
         mode,
     )?;
-    let counting = Arc::new(CountingSource {
-        inner: src,
-        requests: AtomicU64::new(0),
-    });
+    let counting = Arc::new(CountingSource::new(src));
     let source: Arc<dyn RangeSource> = counting.clone();
     let gate = ConnectionGate::new(opts.cfg.connections);
     let child = opts.cancel.child_token();
@@ -367,7 +378,7 @@ pub async fn extract_zip(
             child.cancel();
         }
     }
-    report.requests = counting.requests.load(Ordering::SeqCst);
+    report.requests = counting.requests();
     match first_err {
         Some(e) => {
             if let Some(j) = &journal {
