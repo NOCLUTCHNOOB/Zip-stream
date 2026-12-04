@@ -221,6 +221,37 @@ pub fn tar_xz_multiblock(items: &[TarItem<'_>], block_size: u64) -> Vec<u8> {
     xz_multiblock(&tar(items), block_size)
 }
 
+/// Zstd in the seekable format: independent frames of `frame_size` input bytes plus the
+/// skippable-frame table (`checksums` makes the table entries 12 bytes wide; the stored
+/// checksum values are not verified by our reader).
+pub fn zstd_seekable(data: &[u8], frame_size: usize, checksums: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut table = Vec::new();
+    let mut n = 0u32;
+    for chunk in data.chunks(frame_size.max(1)) {
+        let frame = zstd::stream::encode_all(chunk, 3).expect("fixture: zstd frame");
+        table.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        table.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        if checksums {
+            table.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out.extend_from_slice(&frame);
+        n += 1;
+    }
+    let body_len = table.len() as u32 + 9;
+    out.extend_from_slice(&0x184D_2A5Eu32.to_le_bytes());
+    out.extend_from_slice(&body_len.to_le_bytes());
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&n.to_le_bytes());
+    out.push(if checksums { 0x80 } else { 0 });
+    out.extend_from_slice(&0x8F92_EAB1u32.to_le_bytes());
+    out
+}
+
+pub fn tar_zst_seekable(items: &[TarItem<'_>], frame_size: usize) -> Vec<u8> {
+    zstd_seekable(&tar(items), frame_size, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
