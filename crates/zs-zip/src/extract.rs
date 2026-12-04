@@ -827,4 +827,223 @@ mod tests {
         // the single-stream fallback.
         assert!(matches!(out, ProbeOutcome::NoRange { .. }));
     }
+
+    // ---- resume ----
+
+    /// Passes `ok` requests through, then fails every later one (a dropped network).
+    struct FailAfter {
+        inner: Arc<dyn RangeSource>,
+        ok: std::sync::atomic::AtomicI64,
+    }
+
+    #[async_trait::async_trait]
+    impl RangeSource for FailAfter {
+        fn identity(&self) -> &SourceIdentity {
+            self.inner.identity()
+        }
+        async fn read_range(&self, range: ByteRange) -> Result<::bytes::Bytes> {
+            if self.ok.fetch_sub(1, Ordering::SeqCst) <= 0 {
+                return Err(Error::HttpStatus(403)); // not retryable
+            }
+            self.inner.read_range(range).await
+        }
+        async fn read_suffix(&self, n: u64) -> Result<::bytes::Bytes> {
+            self.inner.read_suffix(n).await
+        }
+        async fn open_full_stream(&self) -> Result<ByteStream> {
+            self.inner.open_full_stream().await
+        }
+    }
+
+    fn resume_cfg() -> Config {
+        Config {
+            connections: 2,
+            unit_concurrency: 1,
+            block_size: 256 * 1024,
+            window_bytes: 1024 * 1024,
+            batch_target: 512 * 1024,
+            ..Config::default()
+        }
+    }
+
+    fn twenty() -> Files {
+        const NAMES: [&str; 20] = [
+            "f00", "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11",
+            "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19",
+        ];
+        NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, pseudo_random(i as u64 + 1, 300_000)))
+            .collect()
+    }
+
+    fn jopts(dest: &Path, cfg: Config, jo: JournalOptions) -> ExtractOptions {
+        ExtractOptions {
+            journal: Some(jo),
+            ..opts(dest, cfg, Arc::new(Collect::default()))
+        }
+    }
+
+    async fn mem_plan(zip: &[u8], cfg: &Config) -> (Arc<MemSource>, ZipPlan) {
+        let src = Arc::new(MemSource::new(zip.to_vec()));
+        let plan = plan_zip(&*src, cfg).await.unwrap();
+        (src, plan)
+    }
+
+    /// First run dies after `ok` range requests. Returns (dest guard, dest path).
+    async fn interrupted(zip: &[u8], ok: i64) -> (tempfile::TempDir, PathBuf) {
+        let cfg = resume_cfg();
+        let (src, plan) = mem_plan(zip, &cfg).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let failing = Arc::new(FailAfter {
+            inner: src,
+            ok: std::sync::atomic::AtomicI64::new(ok),
+        });
+        let r = extract_zip(failing, plan, jopts(&dest, cfg, JournalOptions::default())).await;
+        assert!(r.is_err(), "the first run must fail");
+        (tmp, dest)
+    }
+
+    #[tokio::test]
+    async fn interrupted_run_keeps_a_journal_and_the_second_run_finishes() {
+        let files = twenty();
+        let zip = zip_stored(&files);
+        let (_tmp, dest) = interrupted(&zip, 6).await;
+        let (_, entries) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
+        assert!(
+            !entries.is_empty() && entries.len() < 20,
+            "{}",
+            entries.len()
+        );
+
+        let cfg = resume_cfg();
+        let (src, plan) = mem_plan(&zip, &cfg).await;
+        let full = extract_zip(
+            src.clone(),
+            plan.clone(),
+            opts(
+                &_tmp.path().join("full"),
+                cfg.clone(),
+                Arc::new(Collect::default()),
+            ),
+        )
+        .await
+        .unwrap();
+        let r = extract_zip(src, plan, jopts(&dest, cfg, JournalOptions::default()))
+            .await
+            .unwrap();
+        assert!(r.resumed_files >= entries.len() as u64, "{r:?}");
+        assert_eq!(r.files, 20);
+        assert!(
+            r.requests < full.requests,
+            "{} vs {}",
+            r.requests,
+            full.requests
+        );
+        assert_eq!(read_tree(&dest), expected(&files));
+        assert!(
+            !dest.join(JOURNAL_DIR).exists(),
+            "journal removed on success"
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_archive_is_refused_with_remote_changed() {
+        let files = twenty();
+        let (_tmp, dest) = interrupted(&zip_stored(&files), 6).await;
+        let mut other = twenty();
+        other[3].1[0] ^= 0xFF; // different content, same names and sizes
+        let cfg = resume_cfg();
+        let (src, plan) = mem_plan(&zip_stored(&other), &cfg).await;
+        let r = extract_zip(src, plan, jopts(&dest, cfg, JournalOptions::default())).await;
+        assert!(matches!(r, Err(Error::RemoteChanged)), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn restart_overwrites_and_completes() {
+        let files = twenty();
+        let zip = zip_stored(&files);
+        let (_tmp, dest) = interrupted(&zip, 6).await;
+        let cfg = resume_cfg();
+        let (src, plan) = mem_plan(&zip, &cfg).await;
+        let jo = JournalOptions {
+            restart: true,
+            ..JournalOptions::default()
+        };
+        let r = extract_zip(src, plan, jopts(&dest, cfg, jo)).await.unwrap();
+        assert_eq!(r.resumed_files, 0);
+        assert_eq!(read_tree(&dest), expected(&files));
+    }
+
+    #[tokio::test]
+    async fn verify_refetches_a_corrupted_finished_file() {
+        let files = twenty();
+        let zip = zip_stored(&files);
+        let (_tmp, dest) = interrupted(&zip, 6).await;
+        let (_, entries) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
+        let victim = entries[0].name.clone();
+        let mut bytes = std::fs::read(dest.join(&victim)).unwrap();
+        bytes[5] ^= 0xFF; // same size, wrong content
+        std::fs::write(dest.join(&victim), bytes).unwrap();
+        let cfg = resume_cfg();
+        let (src, plan) = mem_plan(&zip, &cfg).await;
+        let jo = JournalOptions {
+            verify: true,
+            ..JournalOptions::default()
+        };
+        extract_zip(src, plan, jopts(&dest, cfg, jo)).await.unwrap();
+        assert_eq!(read_tree(&dest), expected(&files));
+    }
+
+    #[tokio::test]
+    async fn without_a_journal_existing_files_are_not_overwritten() {
+        let files = three();
+        let zip = zip_stored(&files);
+        let (src, plan) = mem_plan(&zip, &Config::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("a.txt"), b"mine").unwrap();
+        let r = extract_zip(
+            src,
+            plan,
+            opts(&dest, Config::default(), Arc::new(Collect::default())),
+        )
+        .await;
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"mine");
+    }
+
+    #[tokio::test]
+    async fn archive_entry_inside_the_journal_dir_is_rejected_up_front() {
+        let z = zip_stored(&[(".zipstream/x", b"1".to_vec())]);
+        let (src, plan) = mem_plan(&z, &Config::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let r = extract_zip(
+            src,
+            plan,
+            jopts(&dest, Config::default(), JournalOptions::default()),
+        )
+        .await;
+        assert!(matches!(r, Err(Error::UnsafePath(_))), "{r:?}");
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn space_check_refuses_before_writing_anything() {
+        let cfg = Config::default();
+        let files = three();
+        let (src, plan) = mem_plan(&zip_stored(&files), &cfg).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let mut o = opts(&dest, cfg, Arc::new(Collect::default()));
+        o.check_space = true;
+        // 2% / 64 MiB margin on a tiny archive passes on any real disk...
+        assert!(extract_zip(src.clone(), plan.clone(), o).await.is_ok());
+        // ...and the check itself rejects when free space is below the margin.
+        assert!(ensure_space(&dest, 1, Some(1000)).is_err());
+    }
 }
