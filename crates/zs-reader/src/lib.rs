@@ -7,8 +7,10 @@
 pub mod adapters;
 pub mod driver;
 pub mod gate;
+pub mod ordered_map;
 pub mod window;
 
 pub use adapters::BlockingReader;
 pub use driver::{OrderedRangeReader, ReaderParams, ReaderStats, StatsHandle};
 pub use gate::ConnectionGate;
+pub use ordered_map::OrderedMap;
