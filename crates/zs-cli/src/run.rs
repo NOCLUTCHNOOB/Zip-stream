@@ -75,11 +75,11 @@ fn container_name(c: Container) -> &'static str {
 
 fn unsupported(c: Container) -> Error {
     let planned = match c {
-        Container::Xz => "Part 11",
         Container::SevenZ => "Part 14",
         Container::Rar4 | Container::Rar5 => "Part 15",
         Container::Gzip
         | Container::Zstd
+        | Container::Xz
         | Container::Tar
         | Container::Bzip2
         | Container::Raw
@@ -176,12 +176,15 @@ pub async fn probe(args: ProbeArgs, cancel: CancellationToken) -> Result<()> {
 }
 
 pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()> {
-    let cfg = Config {
+    let mut cfg = Config {
         connections: args.connections,
         block_size: args.block_size,
         window_bytes: args.window,
         ..Config::default()
     };
+    if let Some(t) = args.decode_threads {
+        cfg.decode_threads = t;
+    }
     cfg.validate()?;
     let url = parse_url(&args.url)?;
     tracing::info!("probing {}", scrub(url.as_str()));
@@ -214,7 +217,10 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
             extract_zip(Arc::new(source), plan, opts).await
         }
         // Zip without ranges (one stream), gzip, zstd and tar: Mode B.
-        (outcome, Container::Zip | Container::Gzip | Container::Zstd | Container::Tar) => {
+        (
+            outcome,
+            Container::Zip | Container::Gzip | Container::Zstd | Container::Xz | Container::Tar,
+        ) => {
             let name = zs_stream::single_file_name(&url, container);
             zs_stream::extract_stream(outcome, name, opts).await
         }
@@ -267,9 +273,9 @@ mod tests {
 
     #[test]
     fn unsupported_names_the_part() {
-        let e = unsupported(Container::Xz).to_string();
+        let e = unsupported(Container::SevenZ).to_string();
         assert!(
-            e.contains("not supported yet") && e.contains("Part 11"),
+            e.contains("not supported yet") && e.contains("Part 14"),
             "{e}"
         );
     }

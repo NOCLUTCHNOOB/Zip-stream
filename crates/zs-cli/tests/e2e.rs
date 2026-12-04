@@ -352,9 +352,9 @@ async fn failures_have_clear_messages_and_exit_codes() {
     assert_eq!(tree(&dest), expected(&files));
     assert_eq!(s.requests_for("/f.zip").len(), 1);
 
-    // A container that is not implemented yet (xz).
+    // A container that is not implemented yet (7z).
     let s = serve(
-        vec![0xFD, b'7', b'z', b'X', b'Z', 0, 0, 0],
+        vec![b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, 0, 4],
         Behavior::default(),
     )
     .await;
@@ -417,4 +417,17 @@ async fn tar_gz_tar_zst_and_single_gz_extract_through_the_cli() {
         std::fs::read(dest.join("notes.txt")).unwrap(),
         b"plain text"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiblock_tar_xz_extracts_through_the_cli_with_decode_threads() {
+    use zs_testkit::fixtures::{tar_xz_multiblock, TarItem};
+    let data: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+    let items = vec![TarItem::File("d/x.bin", data.clone())];
+    let s = serve(tar_xz_multiblock(&items, 100_000), Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(extract_args(&s, &dest, &["--decode-threads", "2"]), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(dest.join("d/x.bin")).unwrap(), data);
 }

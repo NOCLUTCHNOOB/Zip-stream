@@ -36,6 +36,9 @@ pub struct ExtractArgs {
     pub block_size: u64,
     #[arg(long, default_value = "128MiB", value_parser = parse_size)]
     pub window: u64,
+    /// Threads for block-parallel xz / seekable zstd decoding (default: CPUs, at most 4).
+    #[arg(long)]
+    pub decode_threads: Option<usize>,
     /// Ignore an earlier interrupted run and extract everything again (files are overwritten).
     #[arg(long)]
     pub restart: bool,
