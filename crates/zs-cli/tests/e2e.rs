@@ -1,0 +1,370 @@
+//! End-to-end tests: the real `zipstream` binary against the in-process test server.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use assert_cmd::Command;
+use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored};
+use zs_testkit::{Behavior, TestServer};
+
+const HOOK_ABORT: &str = "ZIPSTREAM_TEST_ABORT_AFTER_ENTRIES";
+const HOOK_SPACE: &str = "ZIPSTREAM_FAKE_FREE_SPACE";
+
+async fn serve(zip: Vec<u8>, b: Behavior) -> TestServer {
+    let s = TestServer::start().await;
+    s.add_file("/f.zip", zip, b);
+    s
+}
+
+async fn zipstream(args: Vec<String>, env: Vec<(&'static str, String)>) -> Output {
+    tokio::task::spawn_blocking(move || {
+        let mut c = Command::cargo_bin("zipstream").unwrap();
+        c.env_remove(HOOK_ABORT).env_remove(HOOK_SPACE).args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+fn extract_args(s: &TestServer, dest: &Path, extra: &[&str]) -> Vec<String> {
+    let mut a: Vec<String> = ["extract", "--no-proxy", &s.url("/f.zip")]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    a.push(dest.display().to_string());
+    a.extend(extra.iter().map(|x| x.to_string()));
+    a
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let name = format!("{prefix}{}", e.file_name().to_string_lossy());
+            if e.file_type().unwrap().is_dir() {
+                walk(&e.path(), &format!("{name}/"), out);
+            } else {
+                out.insert(name, std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, "", &mut out);
+    out
+}
+
+fn fifty() -> Vec<(String, Vec<u8>)> {
+    (0..50)
+        .map(|i| {
+            (
+                format!("dir{}/file{i:02}.txt", i % 5),
+                compressible(i as u64 + 1, 2000 + i * 100),
+            )
+        })
+        .collect()
+}
+
+fn as_refs(files: &[(String, Vec<u8>)]) -> Vec<(&str, Vec<u8>)> {
+    files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect()
+}
+
+fn expected(files: &[(String, Vec<u8>)]) -> BTreeMap<String, Vec<u8>> {
+    files.iter().cloned().collect()
+}
+
+fn replace_all(b: &mut [u8], from: &[u8], to: &[u8]) {
+    assert_eq!(from.len(), to.len());
+    let mut i = 0;
+    while i + from.len() <= b.len() {
+        if &b[i..i + from.len()] == from {
+            b[i..i + from.len()].copy_from_slice(to);
+            i += from.len();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// 50 files of 300 KB: big enough that an interrupted run leaves real work for the second.
+fn big_fifty() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let files: Vec<(String, Vec<u8>)> = (0..50)
+        .map(|i| (format!("f{i:02}.bin"), pseudo_random(i as u64 + 1, 300_000)))
+        .collect();
+    (zip_stored(&as_refs(&files)), files)
+}
+
+const SMALL_WINDOW: [&str; 6] = [
+    "--connections",
+    "2",
+    "--block-size",
+    "256KiB",
+    "--window",
+    "1MiB",
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fifty_file_zip_extracts_to_an_identical_tree() {
+    let files = fifty();
+    let s = serve(zip_deflate(&as_refs(&files)), Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(extract_args(&s, &dest, &["--connections", "4"]), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(tree(&dest), expected(&files));
+    assert!(!dest.join(".zipstream").exists());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("extracted 50 files"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_run_resumes_without_refetching_everything() {
+    let (zip, files) = big_fifty();
+    let zip_len = zip.len() as u64;
+    let s = serve(zip, Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+
+    let o = zipstream(
+        extract_args(&s, &dest, &SMALL_WINDOW),
+        vec![(HOOK_ABORT, "5".into())],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(130), "{}", stderr(&o));
+    assert!(dest.join(".zipstream/journal.jsonl").exists());
+
+    let o = zipstream(extract_args(&s, &dest, &SMALL_WINDOW), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(tree(&dest), expected(&files));
+    assert!(!dest.join(".zipstream").exists(), "journal removed");
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!stdout.contains("0 resumed"), "{stdout}");
+    let served = s.bytes_served();
+    assert!(
+        served * 2 < zip_len * 3,
+        "served {served} bytes for a {zip_len} byte archive over both runs"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_etag_change_between_runs_is_refused() {
+    let (zip, _) = big_fifty();
+    let v1 = Behavior {
+        etag: Some("\"v1\"".into()),
+        ..Behavior::default()
+    };
+    let s = serve(zip.clone(), v1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(
+        extract_args(&s, &dest, &SMALL_WINDOW),
+        vec![(HOOK_ABORT, "5".into())],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(130), "{}", stderr(&o));
+
+    let v2 = Behavior {
+        etag: Some("\"v2\"".into()),
+        ..Behavior::default()
+    };
+    s.add_file("/f.zip", zip, v2);
+    let o = zipstream(extract_args(&s, &dest, &SMALL_WINDOW), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("remote file changed"), "{}", stderr(&o));
+
+    // --restart accepts the new version and finishes.
+    let mut args = extract_args(&s, &dest, &SMALL_WINDOW);
+    args.push("--restart".into());
+    let o = zipstream(args, vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn too_little_free_space_refuses_to_start_and_writes_nothing() {
+    let files = fifty();
+    let s = serve(zip_deflate(&as_refs(&files)), Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(
+        extract_args(&s, &dest, &[]),
+        vec![(HOOK_SPACE, "1000".into())],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("need"), "{}", stderr(&o));
+    assert!(!dest.exists(), "nothing may be written");
+
+    let mut args = extract_args(&s, &dest, &["--no-space-check"]);
+    args.push("--connections".into());
+    args.push("2".into());
+    let o = zipstream(args, vec![(HOOK_SPACE, "1000".into())]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+fn dir_total(root: &Path, names: &mut Vec<String>) -> u64 {
+    let mut total = 0;
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Ok(m) = e.metadata() {
+            if m.is_dir() {
+                total += dir_total(&e.path(), names);
+            } else {
+                total += m.len();
+                names.push(name);
+            }
+        }
+    }
+    total
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_times_disk_space_and_no_archive_or_temp_file_ever_appears() {
+    let files: Vec<(String, Vec<u8>)> = (0..4)
+        .map(|i| {
+            (
+                format!("part{i}.bin"),
+                pseudo_random(i as u64 + 1, 16 << 20),
+            )
+        })
+        .collect();
+    let extracted: u64 = files.iter().map(|(_, d)| d.len() as u64).sum();
+    let beh = Behavior {
+        throttle_bps: Some(24 << 20),
+        ..Behavior::default()
+    };
+    let s = serve(zip_stored(&as_refs(&files)), beh).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let peak = Arc::new(AtomicU64::new(0));
+    let samples = Arc::new(AtomicU64::new(0));
+    let bad: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let watcher = {
+        let (stop, peak, samples, bad) = (stop.clone(), peak.clone(), samples.clone(), bad.clone());
+        let parent: PathBuf = tmp.path().to_path_buf();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let mut names = Vec::new();
+                let total = dir_total(&parent, &mut names);
+                peak.fetch_max(total, Ordering::SeqCst);
+                samples.fetch_add(1, Ordering::SeqCst);
+                for n in names {
+                    let l = n.to_lowercase();
+                    if l.ends_with(".zip") || l.ends_with(".part") || l.ends_with(".tmp") {
+                        if let Ok(mut b) = bad.lock() {
+                            b.push(n);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    let o = zipstream(extract_args(&s, &dest, &["--connections", "4"]), vec![]).await;
+    stop.store(true, Ordering::SeqCst);
+    watcher.join().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(tree(&dest).len(), 4);
+    assert!(samples.load(Ordering::SeqCst) >= 5, "watcher barely ran");
+    let peak = peak.load(Ordering::SeqCst);
+    assert!(peak > 0, "watcher never saw any data");
+    assert!(
+        peak <= extracted + (1 << 20),
+        "peak {peak} bytes for {extracted} extracted bytes"
+    );
+    let bad = bad.lock().unwrap();
+    assert!(bad.is_empty(), "forbidden files seen: {bad:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zip_slip_archive_fails_and_writes_nothing() {
+    let mut z = zip_stored(&[
+        ("ok.txt", b"fine".to_vec()),
+        ("xx/evil.txt", b"bad".to_vec()),
+    ]);
+    replace_all(&mut z, b"xx/evil.txt", b"../evil.txt");
+    let s = serve(z, Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(extract_args(&s, &dest, &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("unsafe path"), "{}", stderr(&o));
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn probe_prints_container_size_and_totals() {
+    let files = fifty();
+    let zip = zip_deflate(&as_refs(&files));
+    let zip_len = zip.len();
+    let total: usize = files.iter().map(|(_, d)| d.len()).sum();
+    let beh = Behavior {
+        etag: Some("\"abc\"".into()),
+        ..Behavior::default()
+    };
+    let s = serve(zip, beh).await;
+    let url = format!("{}?token=SECRET", s.url("/f.zip"));
+    let o = zipstream(vec!["probe".into(), "--no-proxy".into(), url], vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    for want in [
+        "container: zip".to_string(),
+        format!("size: {zip_len}"),
+        "etag: \"abc\"".to_string(),
+        "entries: 50".to_string(),
+        format!("uncompressed: {total}"),
+        "requests: ".to_string(),
+    ] {
+        assert!(out.contains(&want), "missing {want:?} in:\n{out}");
+    }
+    assert!(!out.contains("SECRET"), "query string leaked:\n{out}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failures_have_clear_messages_and_exit_codes() {
+    // Server without range support.
+    let files = fifty();
+    let s = serve(
+        zip_deflate(&as_refs(&files)),
+        Behavior {
+            ranges: false,
+            ..Behavior::default()
+        },
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let o = zipstream(extract_args(&s, &tmp.path().join("o"), &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("does not support ranges"),
+        "{}",
+        stderr(&o)
+    );
+
+    // Not a zip.
+    let s = serve(
+        vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3],
+        Behavior::default(),
+    )
+    .await;
+    let o = zipstream(extract_args(&s, &tmp.path().join("g"), &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("not supported yet"), "{}", stderr(&o));
+
+    // Usage error.
+    let o = zipstream(vec!["extract".into()], vec![]).await;
+    assert_eq!(o.status.code(), Some(2));
+}

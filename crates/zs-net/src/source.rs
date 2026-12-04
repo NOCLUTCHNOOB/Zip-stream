@@ -10,7 +10,7 @@ use reqwest::header::{HeaderMap, CONTENT_ENCODING, CONTENT_RANGE, IF_RANGE, RANG
 use tokio_util::sync::CancellationToken;
 use zs_core::{ByteRange, ByteStream, Config, Error, RangeSource, Result, SourceIdentity};
 
-use crate::header::{parse_content_range, range_header, suffix_header};
+use crate::header::{parse_content_range, range_header};
 use crate::retry::{retry_with, RetryPolicy};
 
 pub(crate) fn map_reqwest(e: reqwest::Error) -> Error {
@@ -194,8 +194,10 @@ impl RangeSource for HttpSource {
         if n == 0 {
             return Ok(Bytes::new());
         }
-        self.fetch(suffix_header(n), ByteRange::new(total - n, total))
-            .await
+        // The size is known from the probe, so ask for the explicit range: some object stores
+        // (seen on GitHub release assets) answer `bytes=-N` with 501.
+        let range = ByteRange::new(total - n, total);
+        self.fetch(range_header(range), range).await
     }
 
     async fn open_full_stream(&self) -> Result<ByteStream> {

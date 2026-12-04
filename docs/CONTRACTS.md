@@ -177,3 +177,25 @@ pub fn peak_unit_buffered_bytes(cfg: &Config, units: usize) -> u64;
 pub fn run_unit<R: Read>(stream: R, unit: &Unit, root: &DestRoot, progress: &dyn ProgressSink) -> Result<(u64, u64)>; // (files, bytes)
 // zs-testkit::synthetic: many_small(n, size), one_large(size), small_name(i), small_data(i, size)
 ```
+
+## Added in Part 9
+
+```rust
+// zs-sink
+pub const JOURNAL_DIR: &str = ".zipstream";
+pub struct JournalHeader { pub v: u32, pub container: String, pub total_len: u64, pub etag: Option<String>, pub last_modified: Option<String>, pub entries: u64, pub plan_crc: u32 }
+pub struct JournalEntry { pub i: usize, pub name: String, pub size: u64, pub crc: u32 }
+impl Journal { pub fn create(dir: &Path, h: &JournalHeader, durable: bool) -> Result<Journal>; pub fn load(dir: &Path) -> Result<Option<(JournalHeader, Vec<JournalEntry>)>>;
+  pub fn open_append(dir: &Path, durable: bool) -> Result<Journal>; pub fn append(&self, e: &JournalEntry) -> Result<()>; pub fn flush(&self) -> Result<()>;
+  pub fn finish(self) -> Result<()>; pub fn discard(dir: &Path) -> Result<()>; }
+pub fn check_header(old: &JournalHeader, new: &JournalHeader) -> Result<()>;   // Err(RemoteChanged)
+pub fn ensure_space(dest: &Path, needed: u64, free_override: Option<u64>) -> Result<()>;  // needed + max(needed/50, 64 MiB) > free => LimitExceeded("need ..")
+// zs-zip
+pub struct JournalOptions { pub restart: bool, pub verify: bool, pub durable: bool }
+// ExtractOptions += journal: Option<JournalOptions>, check_space: bool;  ExtractReport += resumed_files: u64, resumed_bytes: u64
+pub fn plan_with_resume(plan: &ZipPlan, dest: &Path, done: &[JournalEntry], verify: bool) -> (Vec<usize>, u64);
+pub fn header_for(plan: &ZipPlan, id: &SourceIdentity) -> JournalHeader;
+pub struct UnitCtx<'a> { pub root: &'a DestRoot, pub progress: &'a dyn ProgressSink, pub mode: OpenMode, pub journal: Option<&'a Journal>, pub abort_after: Option<(&'a AtomicU64, u64)> }
+pub fn run_unit<R: Read>(stream: R, unit: &Unit, ctx: &UnitCtx<'_>) -> Result<(u64, u64)>;
+```
+CLI: `zipstream extract <URL> <DEST> [--connections N] [--block-size S] [--window S] [--restart] [--verify] [--durable] [--no-space-check] [--no-proxy] [-v|-vv]`, `zipstream probe <URL>`. Exit codes: 0 ok, 1 error, 2 usage, 130 interrupted.

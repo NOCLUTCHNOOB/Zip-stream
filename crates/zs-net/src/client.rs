@@ -39,6 +39,16 @@ pub fn build_client_with(cfg: &Config, opts: ClientOptions) -> Result<reqwest::C
     if opts.no_proxy {
         b = b.no_proxy();
     }
+    // Corporate or sandbox proxies re-sign TLS: trust the extra roots in `SSL_CERT_FILE`.
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
+        if let Ok(pem) = std::fs::read(path) {
+            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem) {
+                for c in certs {
+                    b = b.add_root_certificate(c);
+                }
+            }
+        }
+    }
     b.build()
         .map_err(|e| Error::Network(format!("client build: {}", e.without_url())))
 }

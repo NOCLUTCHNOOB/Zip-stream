@@ -38,3 +38,12 @@
 | 2026-12-03 | 8 | Memory plan divides `window_bytes` among in-flight units instead of per-kind budgets | A single unit gets the whole window for max parallelism; many units share it; bound holds by construction |
 | 2026-12-03 | 8 | Skipped `BlockingReader::stats()` | No consumer; reader-level stats already exist |
 | 2026-12-03 | 8 | Entry concurrency now `unit_concurrency` (via memory plan) instead of `connections` | Supersedes the Part 7 JoinSet cap; `ConnectionGate` still caps requests |
+| 2026-12-04 | 9 | `ExtractOptions` gains `journal: Option<JournalOptions>` and `check_space: bool`; `ExtractReport` gains `resumed_files`, `resumed_bytes` | Resume and the space check live inside `extract_zip` so validation, journal and file creation stay in the required order |
+| 2026-12-04 | 9 | `run_unit(stream, unit, &UnitCtx)` replaces the 4-argument form | The context (root, progress, open mode, journal, test hook) grows too long for positional arguments |
+| 2026-12-04 | 9 | `plan_with_resume` as specified (`-> (Vec<usize>, u64)`) but indices are positions in `plan.entries`; takes `dest`, journal entries and `verify` | Needs the file system to confirm that a journaled file still exists with the right size |
+| 2026-12-04 | 9 | `prepare` split into `validate` + `materialize`; `prepare` kept for tests only | Journal reading and the space check must happen between the two passes |
+| 2026-12-04 | 9 | `OpenMode::Truncate` for any run that resumes or restarts | A rerun finds the empty files and directories the first run created |
+| 2026-12-04 | 9 | Archive entries under `.zipstream/` are rejected as `UnsafePath` | The journal directory must not collide with archive content |
+| 2026-12-04 | 9 | Test hooks are behind the `test-hooks` cargo feature of zs-zip, enabled only through zs-cli's dev-dependencies | Release binaries cannot be steered by environment variables |
+| 2026-12-04 | 9 | `zs-net` (outside the part's file list): `read_suffix` sends an explicit range; client adds roots from `SSL_CERT_FILE` | Found on a real host (501 for `bytes=-N`) and behind a re-signing proxy |
+| 2026-12-04 | 9 | Dependencies added: serde, serde_json (zs-sink); clap, indicatif, tracing-subscriber (zs-cli); assert_cmd (dev) | As the plan lists |
