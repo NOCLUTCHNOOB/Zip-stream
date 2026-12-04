@@ -175,6 +175,22 @@ pub fn gzip_zeros(n: u64) -> Vec<u8> {
     e.finish().expect("fixture: gzip finish")
 }
 
+/// Zip written the way a streaming producer does (sizes in trailing data descriptors).
+pub fn zip_streamed(entries: &[(&str, Vec<u8>)], deflate: bool) -> Vec<u8> {
+    let method = if deflate {
+        CompressionMethod::Deflated
+    } else {
+        CompressionMethod::Stored
+    };
+    let mut zip = ZipWriter::new_stream(Vec::new());
+    for (name, data) in entries {
+        let opts = SimpleFileOptions::default().compression_method(method);
+        zip.start_file(*name, opts).expect("fixture: start_file");
+        zip.write_all(data).expect("fixture: write_all");
+    }
+    zip.finish().expect("fixture: finish").into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

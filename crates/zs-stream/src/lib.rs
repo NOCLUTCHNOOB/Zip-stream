@@ -10,6 +10,7 @@ pub mod run;
 pub mod single;
 pub mod source;
 pub mod tar_extract;
+pub mod zip_stream;
 
 pub use run::extract_stream;
 pub use single::single_file_name;

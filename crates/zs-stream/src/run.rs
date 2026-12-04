@@ -17,6 +17,7 @@ use crate::meter::Meter;
 use crate::single::extract_single;
 use crate::source::{open_stream, CountingReader, SourceError};
 use crate::tar_extract::{drain, extract_tar, DoneMap, TarCtx};
+use crate::zip_stream::extract_zip_stream;
 
 fn container_name(c: Container) -> String {
     format!("{c:?}").to_lowercase()
@@ -51,10 +52,14 @@ pub async fn extract_stream(
             *container
         }
     };
-    if !matches!(
-        container,
-        Container::Gzip | Container::Zstd | Container::Tar
-    ) {
+    let zip_over_stream =
+        container == Container::Zip && matches!(outcome, ProbeOutcome::NoRange { .. });
+    if !zip_over_stream
+        && !matches!(
+            container,
+            Container::Gzip | Container::Zstd | Container::Tar
+        )
+    {
         return Err(Error::Unsupported(format!(
             "{container:?} is not a stream container"
         )));
@@ -69,10 +74,16 @@ pub async fn extract_stream(
 
     // Resume state (the journal is created before anything is written).
     let jdir = opts.dest.join(JOURNAL_DIR);
+    // A zip read from a plain stream has no resume (see `zip_stream`).
+    let journal_opts = if zip_over_stream {
+        None
+    } else {
+        opts.journal.clone()
+    };
     let mut done = DoneMap::new();
     let mut resuming = false;
     let mut had_journal = false;
-    if let Some(jo) = &opts.journal {
+    if let Some(jo) = &journal_opts {
         if jo.restart {
             Journal::discard(&jdir)?;
             resuming = true;
@@ -86,7 +97,7 @@ pub async fn extract_stream(
                 .collect::<HashMap<_, _>>();
         }
     }
-    let journal: Option<Arc<Journal>> = match &opts.journal {
+    let journal: Option<Arc<Journal>> = match &journal_opts {
         None => None,
         Some(jo) if had_journal => Some(Arc::new(Journal::open_append(&jdir, jo.durable)?)),
         Some(jo) => Some(Arc::new(Journal::create(&jdir, &header, jo.durable)?)),
@@ -96,7 +107,7 @@ pub async fn extract_stream(
     } else {
         OpenMode::CreateNew
     };
-    let verify = opts.journal.as_ref().is_some_and(|j| j.verify);
+    let verify = journal_opts.as_ref().is_some_and(|j| j.verify);
 
     let compressed = Arc::new(AtomicU64::new(0));
     let source_err: SourceError = Arc::default();
@@ -117,6 +128,23 @@ pub async fn extract_stream(
             opts.dest.clone(),
             opts.check_space,
         );
+        if zip_over_stream {
+            let limits = LimitTracker::new(&opts.cfg);
+            let z = extract_zip_stream(
+                reader,
+                &root,
+                &mut meter,
+                &limits,
+                opts.progress.as_ref(),
+                mode,
+            )?;
+            return Ok(ExtractReport {
+                files: z.files,
+                dirs: z.dirs,
+                bytes_written: z.bytes_written,
+                ..ExtractReport::default()
+            });
+        }
         let decoded = make_decoder(container, Box::new(reader))?;
         let (inner, decoded) = detect_inner(decoded).map_err(io_to_error)?;
         let mut report = ExtractReport::default();
