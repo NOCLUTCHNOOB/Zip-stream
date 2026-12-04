@@ -191,6 +191,36 @@ pub fn zip_streamed(entries: &[(&str, Vec<u8>)], deflate: bool) -> Vec<u8> {
     zip.finish().expect("fixture: finish").into_inner()
 }
 
+/// Single-block xz (what `xz -6` makes for any input read in one go).
+pub fn xz(data: &[u8]) -> Vec<u8> {
+    let mut e = liblzma::write::XzEncoder::new(Vec::new(), 6);
+    e.write_all(data).expect("fixture: xz write");
+    e.finish().expect("fixture: xz finish")
+}
+
+/// xz with independent blocks of `block_size` uncompressed bytes (the multithreaded
+/// encoder's block mode, like `xz -T4 --block-size=...`).
+pub fn xz_multiblock(data: &[u8], block_size: u64) -> Vec<u8> {
+    let stream = liblzma::stream::MtStreamBuilder::new()
+        .threads(2)
+        .block_size(block_size)
+        .preset(6)
+        .check(liblzma::stream::Check::Crc64)
+        .encoder()
+        .expect("fixture: xz mt encoder");
+    let mut e = liblzma::write::XzEncoder::new_stream(Vec::new(), stream);
+    e.write_all(data).expect("fixture: xz write");
+    e.finish().expect("fixture: xz finish")
+}
+
+pub fn tar_xz(items: &[TarItem<'_>]) -> Vec<u8> {
+    xz(&tar(items))
+}
+
+pub fn tar_xz_multiblock(items: &[TarItem<'_>], block_size: u64) -> Vec<u8> {
+    xz_multiblock(&tar(items), block_size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +301,25 @@ mod tests {
         let mut a = tar::Archive::new(&bad[..]);
         let e = a.entries().unwrap().next().unwrap().unwrap();
         assert_eq!(&*e.path_bytes(), b"../evil");
+    }
+
+    #[test]
+    fn xz_fixtures_decode_and_multiblock_has_several_blocks() {
+        use std::io::Read;
+        let data = compressible(4, 600_000);
+        let single = xz(&data);
+        let multi = xz_multiblock(&data, 100_000);
+        for x in [&single, &multi] {
+            assert_eq!(&x[..6], &[0xFD, b'7', b'z', b'X', b'Z', 0]);
+            let mut out = Vec::new();
+            liblzma::read::XzDecoder::new(&x[..])
+                .read_to_end(&mut out)
+                .unwrap();
+            assert_eq!(out, data);
+        }
+        // The footer's backward size is larger when the index lists more blocks.
+        let backward =
+            |x: &[u8]| u32::from_le_bytes(x[x.len() - 8..x.len() - 4].try_into().unwrap());
+        assert!(backward(&multi) > backward(&single));
     }
 }

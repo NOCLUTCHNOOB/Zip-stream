@@ -57,7 +57,7 @@ pub async fn extract_stream(
     if !zip_over_stream
         && !matches!(
             container,
-            Container::Gzip | Container::Zstd | Container::Tar
+            Container::Gzip | Container::Zstd | Container::Xz | Container::Tar
         )
     {
         return Err(Error::Unsupported(format!(

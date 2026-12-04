@@ -41,6 +41,7 @@ pub fn single_file_name(url: &reqwest::Url, container: Container) -> String {
     let suffixes: &[&str] = match container {
         Container::Gzip => &[".gz"],
         Container::Zstd => &[".zst", ".zstd"],
+        Container::Xz => &[".xz"],
         _ => &[],
     };
     let mut name = seg.as_str();

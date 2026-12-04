@@ -15,6 +15,7 @@ pub fn make_decoder(container: Container, r: Reader) -> Result<Reader> {
             zstd::stream::read::Decoder::new(r)
                 .map_err(|e| Error::Corrupt(format!("zstd: {e}")))?,
         )),
+        Container::Xz => Ok(Box::new(liblzma::read::XzDecoder::new_multi_decoder(r))),
         Container::Tar => Ok(r),
         other => Err(Error::Unsupported(format!("{other:?} in stream mode"))),
     }
@@ -81,11 +82,31 @@ mod tests {
     }
 
     #[test]
+    fn xz_round_trips_and_concatenated_streams_join() {
+        use zs_testkit::fixtures::xz;
+        let mut two = xz(b"hello ");
+        two.extend(xz(b"world"));
+        let r = make_decoder(Container::Xz, boxed(two)).unwrap();
+        assert_eq!(read_all(r), b"hello world");
+    }
+
+    #[test]
+    fn a_corrupted_xz_block_is_corrupt() {
+        use zs_testkit::fixtures::xz;
+        let mut x = xz(&compressible(3, 200_000));
+        let mid = x.len() / 2;
+        x[mid] ^= 0xFF;
+        let mut r = make_decoder(Container::Xz, boxed(x)).unwrap();
+        let e = zs_zip::decode::io_to_error(r.read_to_end(&mut Vec::new()).unwrap_err());
+        assert!(matches!(e, Error::Corrupt(_)), "{e:?}");
+    }
+
+    #[test]
     fn tar_passes_through_and_others_are_unsupported() {
         let r = make_decoder(Container::Tar, boxed(vec![1, 2, 3])).unwrap();
         assert_eq!(read_all(r), [1, 2, 3]);
         assert!(matches!(
-            make_decoder(Container::Xz, boxed(vec![])),
+            make_decoder(Container::Bzip2, boxed(vec![])),
             Err(Error::Unsupported(_))
         ));
     }
