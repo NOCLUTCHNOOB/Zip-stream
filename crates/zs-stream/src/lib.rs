@@ -6,6 +6,7 @@
 
 pub mod decode;
 pub mod meter;
+pub mod parallel;
 pub mod run;
 pub mod single;
 pub mod source;

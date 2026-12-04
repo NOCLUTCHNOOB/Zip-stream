@@ -24,6 +24,8 @@ pub struct Config {
     pub batch_target: u64,
     /// Maximum number of extraction units (batches or large entries) in flight.
     pub unit_concurrency: usize,
+    /// Threads decoding independent xz blocks / zstd frames in parallel.
+    pub decode_threads: usize,
 }
 
 impl Default for Config {
@@ -41,6 +43,9 @@ impl Default for Config {
             max_entries: 5_000_000,
             batch_target: 8 * MIB,
             unit_concurrency: 8,
+            decode_threads: std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(4),
         }
     }
 }
@@ -65,6 +70,9 @@ impl Config {
         }
         if self.unit_concurrency == 0 {
             return bad("unit_concurrency must be at least 1");
+        }
+        if self.decode_threads == 0 {
+            return bad("decode_threads must be at least 1");
         }
         Ok(())
     }
@@ -153,5 +161,11 @@ mod tests {
             ..Config::default()
         };
         assert!(u.validate().is_err());
+        let d = Config {
+            decode_threads: 0,
+            ..Config::default()
+        };
+        assert!(d.validate().is_err());
+        assert!((1..=4).contains(&Config::default().decode_threads));
     }
 }

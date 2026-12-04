@@ -96,6 +96,7 @@ pub struct StreamReader {
     rest: ByteStream,
     handle: Handle,
     cancel: CancellationToken,
+    done: bool,
 }
 
 impl StreamReader {
@@ -105,6 +106,7 @@ impl StreamReader {
             rest,
             handle,
             cancel,
+            done: false,
         }
     }
 }
@@ -115,6 +117,9 @@ impl Read for StreamReader {
             return Ok(0);
         }
         while self.cur.is_empty() {
+            if self.done {
+                return Ok(0);
+            }
             let next = self.handle.block_on(async {
                 tokio::select! {
                     _ = self.cancel.cancelled() => Some(Err(Error::Cancelled)),
@@ -122,9 +127,15 @@ impl Read for StreamReader {
                 }
             });
             match next {
-                None => return Ok(0),
+                None => {
+                    self.done = true;
+                    return Ok(0);
+                }
                 Some(Ok(b)) => self.cur = b,
-                Some(Err(e)) => return Err(io::Error::other(e)),
+                Some(Err(e)) => {
+                    self.done = true;
+                    return Err(io::Error::other(e));
+                }
             }
         }
         let n = buf.len().min(self.cur.len());
@@ -134,8 +145,22 @@ impl Read for StreamReader {
     }
 }
 
+/// Shared side channels of one extraction: the compressed-byte counter (for the ratio limit),
+/// the slot that keeps source failures, and the progress sink.
+#[derive(Clone)]
+pub struct Taps {
+    pub compressed: Arc<AtomicU64>,
+    pub err: SourceError,
+    pub progress: Option<Arc<dyn ProgressSink>>,
+}
+
 pub struct OpenedStream {
+    /// With `decoded` false: the compressed bytes of the object. With `decoded` true: the
+    /// already decompressed content (block-parallel decoding).
     pub reader: Box<dyn Read + Send>,
+    pub decoded: bool,
+    /// Messages for the user (for example why decoding is not parallel).
+    pub notes: Vec<String>,
     pub container: Container,
     pub identity: SourceIdentity,
     pub stats: Option<StatsHandle>,
@@ -144,10 +169,11 @@ pub struct OpenedStream {
 
 /// Builds the byte stream for `outcome`. Must run inside the tokio runtime; the returned
 /// reader must only be read from a blocking thread.
-pub fn open_stream(
+pub async fn open_stream(
     outcome: ProbeOutcome,
     cfg: &Config,
     cancel: &CancellationToken,
+    taps: Taps,
 ) -> OpenedStream {
     let handle = Handle::current();
     match outcome {
@@ -157,6 +183,24 @@ pub fn open_stream(
             let identity = source.identity().clone();
             let counting = Arc::new(CountingSource::new(Arc::new(source)));
             let src: Arc<dyn RangeSource> = counting.clone();
+            let mut notes = Vec::new();
+            if matches!(container, Container::Xz | Container::Zstd) {
+                match crate::parallel::choose(&*src, container, identity.total_len).await {
+                    crate::parallel::Choice::Parallel(plan) => {
+                        let ps = crate::parallel::open_parallel(plan, src, cfg, cancel, taps);
+                        return OpenedStream {
+                            reader: Box::new(ps.reader),
+                            decoded: true,
+                            notes,
+                            container,
+                            identity,
+                            stats: Some(ps.stats),
+                            counting: Some(counting),
+                        };
+                    }
+                    crate::parallel::Choice::Sequential(note) => notes.extend(note),
+                }
+            }
             let params = ReaderParams {
                 workers: cfg.connections,
                 ..ReaderParams::from_config(ByteRange::new(0, identity.total_len), cfg)
@@ -168,8 +212,16 @@ pub fn open_stream(
                 cancel.clone(),
             );
             let stats = reader.stats_handle();
+            let blocking = reader.into_blocking_read(handle);
             OpenedStream {
-                reader: Box::new(reader.into_blocking_read(handle)),
+                reader: Box::new(CountingReader::new(
+                    blocking,
+                    taps.compressed,
+                    taps.err,
+                    taps.progress,
+                )),
+                decoded: false,
+                notes,
                 container,
                 identity,
                 stats: Some(stats),
@@ -182,7 +234,14 @@ pub fn open_stream(
             first_chunk,
             rest,
         } => OpenedStream {
-            reader: Box::new(StreamReader::new(first_chunk, rest, handle, cancel.clone())),
+            reader: Box::new(CountingReader::new(
+                StreamReader::new(first_chunk, rest, handle, cancel.clone()),
+                taps.compressed,
+                taps.err,
+                taps.progress,
+            )),
+            decoded: false,
+            notes: Vec::new(),
             container,
             identity: SourceIdentity {
                 total_len: total_len.unwrap_or(0),

@@ -240,9 +240,8 @@ pub(crate) fn body_stream(
     cancel: CancellationToken,
 ) -> ByteStream {
     let stream = Box::pin(resp.bytes_stream());
-    Box::pin(futures::stream::unfold(
-        (stream, false),
-        move |(mut s, done)| {
+    Box::pin(
+        futures::stream::unfold((stream, false), move |(mut s, done)| {
             let cancel = cancel.clone();
             async move {
                 if done {
@@ -260,8 +259,9 @@ pub(crate) fn body_stream(
                 let stop = item.is_err();
                 Some((item, (s, stop)))
             }
-        },
-    ))
+        })
+        .fuse(),
+    )
 }
 
 #[cfg(test)]

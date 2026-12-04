@@ -15,7 +15,7 @@ use zs_zip::{ExtractOptions, ExtractReport};
 use crate::decode::{detect_inner, make_decoder, Inner};
 use crate::meter::Meter;
 use crate::single::extract_single;
-use crate::source::{open_stream, CountingReader, SourceError};
+use crate::source::{open_stream, SourceError, Taps};
 use crate::tar_extract::{drain, extract_tar, DoneMap, TarCtx};
 use crate::zip_stream::extract_zip_stream;
 
@@ -64,7 +64,17 @@ pub async fn extract_stream(
             "{container:?} is not a stream container"
         )));
     }
-    let opened = open_stream(outcome, &opts.cfg, &opts.cancel);
+    let compressed = Arc::new(AtomicU64::new(0));
+    let source_err: SourceError = Arc::default();
+    let taps = Taps {
+        compressed: compressed.clone(),
+        err: source_err.clone(),
+        progress: Some(opts.progress.clone()),
+    };
+    let opened = open_stream(outcome, &opts.cfg, &opts.cancel, taps).await;
+    for note in &opened.notes {
+        opts.progress.on_event(ProgressEvent::Warning(note.clone()));
+    }
     let header = stream_header(container, &opened.identity);
     opts.progress.on_event(ProgressEvent::Planned {
         entries: 0,
@@ -109,14 +119,8 @@ pub async fn extract_stream(
     };
     let verify = journal_opts.as_ref().is_some_and(|j| j.verify);
 
-    let compressed = Arc::new(AtomicU64::new(0));
-    let source_err: SourceError = Arc::default();
-    let reader = CountingReader::new(
-        opened.reader,
-        compressed.clone(),
-        source_err.clone(),
-        Some(opts.progress.clone()),
-    );
+    let reader = opened.reader;
+    let decoded_already = opened.decoded;
     let job_journal = journal.clone();
     let job_err = source_err.clone();
     let job = tokio::task::spawn_blocking(move || -> Result<ExtractReport> {
@@ -145,7 +149,11 @@ pub async fn extract_stream(
                 ..ExtractReport::default()
             });
         }
-        let decoded = make_decoder(container, Box::new(reader))?;
+        let decoded = if decoded_already {
+            reader
+        } else {
+            make_decoder(container, reader)?
+        };
         let (inner, decoded) = detect_inner(decoded).map_err(io_to_error)?;
         let mut report = ExtractReport::default();
         match inner {

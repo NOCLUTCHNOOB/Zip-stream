@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use zs_core::{Config, Error, ProgressEvent, ProgressSink, Result};
 use zs_net::{probe_with, ClientOptions, ProbeOutcome};
 use zs_sink::SinkOptions;
-use zs_stream::source::open_stream;
+use zs_stream::source::{open_stream, Taps};
 use zs_stream::{extract_stream, single_file_name};
 use zs_testkit::fixtures::{
     compressible, gzip, gzip_zeros, pseudo_random, tar, tar_gz, tar_raw_name, tar_zst, zip_deflate,
@@ -299,7 +299,12 @@ async fn buffered_bytes_never_exceed_the_window() {
         ..Config::default()
     };
     let out = probe(&s, "/a.tar.gz", &cfg).await;
-    let opened = open_stream(out, &cfg, &CancellationToken::new());
+    let taps = Taps {
+        compressed: Arc::default(),
+        err: Arc::default(),
+        progress: None,
+    };
+    let opened = open_stream(out, &cfg, &CancellationToken::new(), taps).await;
     let stats = opened.stats.clone().unwrap();
     let mut reader = opened.reader;
     tokio::task::spawn_blocking(move || {
@@ -597,4 +602,238 @@ async fn a_224_mib_tar_gz_over_loopback() {
         let t = tree(&dest);
         assert_eq!(t["f13.bin"].as_deref(), Some(&files[13].1[..]));
     }
+}
+
+// ---- Part 11: xz and block-parallel decoding ----
+
+fn multi_items() -> Vec<(String, Vec<u8>)> {
+    vec![
+        ("a.txt".to_string(), compressible(1, 400_000)),
+        ("b.bin".to_string(), pseudo_random(2, 250_000)),
+        ("sub/c.txt".to_string(), compressible(3, 300_000)),
+    ]
+}
+
+fn as_items(v: &[(String, Vec<u8>)]) -> Vec<TarItem<'_>> {
+    v.iter()
+        .map(|(n, d)| TarItem::File(n.as_str(), d.clone()))
+        .collect()
+}
+
+fn multi_expected() -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut m: BTreeMap<String, Option<Vec<u8>>> = multi_items()
+        .into_iter()
+        .map(|(n, d)| (n, Some(d)))
+        .collect();
+    m.insert("sub/".to_string(), None);
+    m
+}
+
+async fn run_collect(
+    s: &TestServer,
+    path: &str,
+    dest: &Path,
+    cfg: Config,
+) -> (Result<ExtractReport>, Vec<String>) {
+    let progress = Arc::new(Collect::default());
+    let out = probe(s, path, &cfg).await;
+    let r = extract_stream(out, "x".into(), opts(dest, cfg, progress.clone())).await;
+    let w = progress.warnings.lock().unwrap().clone();
+    (r, w)
+}
+
+fn small_blocks() -> Config {
+    Config {
+        connections: 4,
+        block_size: 128 * 1024,
+        window_bytes: 1024 * 1024,
+        decode_threads: 3,
+        ..Config::default()
+    }
+}
+
+async fn is_parallel(s: &TestServer, path: &str, cfg: &Config) -> bool {
+    let out = probe(s, path, cfg).await;
+    let taps = Taps {
+        compressed: Arc::default(),
+        err: Arc::default(),
+        progress: None,
+    };
+    open_stream(out, cfg, &CancellationToken::new(), taps)
+        .await
+        .decoded
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn single_block_xz_extracts_and_warns_about_one_core() {
+    use zs_testkit::fixtures::tar_xz;
+    let items = multi_items();
+    let s = serve("/a.tar.xz", tar_xz(&as_items(&items)), Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (r, warnings) = run_collect(&s, "/a.tar.xz", &dest, small_blocks()).await;
+    r.unwrap();
+    assert_eq!(tree(&dest), multi_expected());
+    assert!(
+        warnings.iter().any(|w| w.contains("single-block xz")),
+        "{warnings:?}"
+    );
+    assert!(!is_parallel(&s, "/a.tar.xz", &small_blocks()).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiblock_xz_decodes_in_parallel_with_identical_output() {
+    use zs_testkit::fixtures::{tar_xz, tar_xz_multiblock};
+    let items = multi_items();
+    let single = serve("/s.tar.xz", tar_xz(&as_items(&items)), Behavior::default()).await;
+    let multi = serve(
+        "/m.tar.xz",
+        tar_xz_multiblock(&as_items(&items), 100_000),
+        Behavior::default(),
+    )
+    .await;
+    assert!(is_parallel(&multi, "/m.tar.xz", &small_blocks()).await);
+    let tmp = tempfile::tempdir().unwrap();
+    let (d1, d2) = (tmp.path().join("seq"), tmp.path().join("par"));
+    let (r1, _) = run_collect(&single, "/s.tar.xz", &d1, small_blocks()).await;
+    let (r2, w2) = run_collect(&multi, "/m.tar.xz", &d2, small_blocks()).await;
+    r1.unwrap();
+    r2.unwrap();
+    assert!(w2.is_empty(), "no warning expected: {w2:?}");
+    assert_eq!(tree(&d1), tree(&d2));
+    assert_eq!(tree(&d2), multi_expected());
+    // One decode thread gives the same bytes.
+    let d3 = tmp.path().join("one");
+    let cfg = Config {
+        decode_threads: 1,
+        ..small_blocks()
+    };
+    run_collect(&multi, "/m.tar.xz", &d3, cfg).await.0.unwrap();
+    assert_eq!(tree(&d3), tree(&d2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seekable_zstd_is_parallel_and_plain_zstd_is_not() {
+    use zs_testkit::fixtures::tar_zst_seekable;
+    let items = multi_items();
+    let s = serve(
+        "/a.tar.zst",
+        tar_zst_seekable(&as_items(&items), 128 * 1024),
+        Behavior::default(),
+    )
+    .await;
+    assert!(is_parallel(&s, "/a.tar.zst", &small_blocks()).await);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (r, w) = run_collect(&s, "/a.tar.zst", &dest, small_blocks()).await;
+    r.unwrap();
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(tree(&dest), multi_expected());
+
+    let plain = serve(
+        "/p.tar.zst",
+        tar_zst(&as_items(&items)),
+        Behavior::default(),
+    )
+    .await;
+    assert!(!is_parallel(&plain, "/p.tar.zst", &small_blocks()).await);
+    let d2 = tmp.path().join("plain");
+    let (r, w) = run_collect(&plain, "/p.tar.zst", &d2, small_blocks()).await;
+    r.unwrap();
+    assert!(w.is_empty(), "plain zstd needs no warning: {w:?}");
+    assert_eq!(tree(&d2), multi_expected());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_block_over_the_cap_falls_back_to_sequential() {
+    use zs_testkit::fixtures::xz_multiblock;
+    let cap = zs_stream::xz::MAX_BLOCK;
+    let data = vec![0u8; (2 * cap + 2) as usize]; // two blocks of cap + 1 bytes
+    let s = serve(
+        "/big.xz",
+        xz_multiblock(&data, cap + 1),
+        Behavior::default(),
+    )
+    .await;
+    assert!(!is_parallel(&s, "/big.xz", &Config::default()).await);
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, w) = run_collect(&s, "/big.xz", &tmp.path().join("o"), Config::default()).await;
+    // The single decoded file would be 128 MiB of zeros: the ratio limit stops it, which
+    // also proves the sequential path ran. The warning names the cap.
+    assert!(matches!(r, Err(Error::LimitExceeded(_))), "{r:?}");
+    assert!(w.iter().any(|m| m.contains("64 MiB")), "{w:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_decoding_keeps_the_reader_window_and_fails_cleanly_on_damage() {
+    use zs_testkit::fixtures::tar_xz_multiblock;
+    let items = multi_items();
+    let good = tar_xz_multiblock(&as_items(&items), 100_000);
+    let s = serve("/m.tar.xz", good.clone(), Behavior::default()).await;
+    let cfg = small_blocks();
+    let out = probe(&s, "/m.tar.xz", &cfg).await;
+    let taps = Taps {
+        compressed: Arc::default(),
+        err: Arc::default(),
+        progress: None,
+    };
+    let opened = open_stream(out, &cfg, &CancellationToken::new(), taps).await;
+    let stats = opened.stats.clone().unwrap();
+    let mut reader = opened.reader;
+    tokio::task::spawn_blocking(move || std::io::copy(&mut reader, &mut std::io::sink()).unwrap())
+        .await
+        .unwrap();
+    let peak = stats.get().peak_buffered_bytes;
+    assert!(peak > 0 && peak <= cfg.window_bytes, "peak {peak}");
+
+    // A damaged block in the middle: an error, never a panic or silent success.
+    let mut bad = good.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0xFF;
+    let s = serve("/bad.tar.xz", bad, Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, _) = run_collect(&s, "/bad.tar.xz", &tmp.path().join("o"), small_blocks()).await;
+    assert!(matches!(r, Err(Error::Corrupt(_))), "{r:?}");
+
+    // A truncated file has no footer: sequential fallback, then a clean Corrupt error.
+    let s = serve(
+        "/cut.tar.xz",
+        good[..good.len() / 2].to_vec(),
+        Behavior::default(),
+    )
+    .await;
+    let (r, w) = run_collect(&s, "/cut.tar.xz", &tmp.path().join("o2"), small_blocks()).await;
+    assert!(matches!(r, Err(Error::Corrupt(_))), "{r:?}");
+    assert!(w.iter().any(|m| m.contains("sequentially")), "{w:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_xz_file_is_named_from_the_url_and_works_without_ranges() {
+    use zs_testkit::fixtures::{tar_xz, xz};
+    let s = serve("/dir/log.txt.xz", xz(b"line one\nline two\n"), no_ranges()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let url = url_of(&s, "/dir/log.txt.xz");
+    let name = single_file_name(&url, zs_core::Container::Xz);
+    assert_eq!(name, "log.txt");
+    let out = probe(&s, "/dir/log.txt.xz", &Config::default()).await;
+    extract_stream(
+        out,
+        name,
+        opts(&dest, Config::default(), Arc::new(Collect::default())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("log.txt")).unwrap(),
+        b"line one\nline two\n"
+    );
+
+    let items = multi_items();
+    let s = serve("/a.tar.xz", tar_xz(&as_items(&items)), no_ranges()).await;
+    let d2 = tmp.path().join("tar");
+    let (r, _) = run_collect(&s, "/a.tar.xz", &d2, Config::default()).await;
+    r.unwrap();
+    assert_eq!(tree(&d2), multi_expected());
+    assert_eq!(s.requests_for("/a.tar.xz").len(), 1);
 }
