@@ -11,5 +11,5 @@ pub use journal::{check_header, Journal, JournalEntry, JournalHeader, JOURNAL_DI
 pub use limits::LimitTracker;
 pub use path::{check_windows_component, sanitize_entry_path, sanitize_entry_path_with, RelPath};
 pub use perm::{dos_to_system_time, symlink_target_is_safe};
-pub use space::{available_space, preallocate, Prealloc};
+pub use space::{available_space, ensure_space, preallocate, Prealloc};
 pub use writer::{DestRoot, EntryWriter, OpenMode, SinkOptions};

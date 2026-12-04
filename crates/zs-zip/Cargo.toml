@@ -15,6 +15,11 @@ tokio-util.workspace = true
 flate2.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
+crc32fast.workspace = true
+
+[features]
+# Test-only environment hooks (abort after N entries, fake free space). Never in releases.
+test-hooks = []
 
 [dev-dependencies]
 zs-testkit.workspace = true

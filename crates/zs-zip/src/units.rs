@@ -3,9 +3,10 @@
 //! decoder for one unit.
 
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use zs_core::{ByteRange, Config, Error, ProgressEvent, ProgressSink, Result};
-use zs_sink::{DestRoot, OpenMode, RelPath};
+use zs_sink::{DestRoot, Journal, JournalEntry, OpenMode, RelPath};
 
 use crate::decode::{io_to_error, run_entry};
 use crate::plan::ZipEntryPlan;
@@ -94,15 +95,22 @@ fn skip<R: Read>(stream: &mut R, n: u64) -> Result<()> {
     Ok(())
 }
 
+/// Everything `run_unit` needs besides the stream and the unit.
+pub struct UnitCtx<'a> {
+    pub root: &'a DestRoot,
+    pub progress: &'a dyn ProgressSink,
+    /// `Truncate` when resuming over files of an earlier run, `CreateNew` otherwise.
+    pub mode: OpenMode,
+    pub journal: Option<&'a Journal>,
+    /// Test hook: `(finished counter, limit)`. Once `limit` entries finished, stop with
+    /// `Cancelled`. Always `None` unless the `test-hooks` feature is on.
+    pub abort_after: Option<(&'a AtomicU64, u64)>,
+}
+
 /// Decodes every entry of `unit` from `stream`, which starts at `unit.range.start`.
 /// Returns (files, bytes written). A failing entry removes its own partial file; entries
-/// finished before it stay.
-pub fn run_unit<R: Read>(
-    mut stream: R,
-    unit: &Unit,
-    root: &DestRoot,
-    progress: &dyn ProgressSink,
-) -> Result<(u64, u64)> {
+/// finished before it stay (and are in the journal, which is only written after `finish`).
+pub fn run_unit<R: Read>(mut stream: R, unit: &Unit, ctx: &UnitCtx<'_>) -> Result<(u64, u64)> {
     let mut pos = unit.range.start;
     let (mut files, mut bytes) = (0u64, 0u64);
     for (e, rel) in &unit.entries {
@@ -110,18 +118,33 @@ pub fn run_unit<R: Read>(
             return Err(Error::Corrupt(format!("{}: overlapping entries", e.name)));
         }
         skip(&mut stream, e.span.start - pos)?;
-        progress.on_event(ProgressEvent::EntryStarted {
+        ctx.progress.on_event(ProgressEvent::EntryStarted {
             path: e.name.clone(),
         });
-        let writer = root.create_file(rel, Some(e.uncompressed_size), OpenMode::CreateNew)?;
+        let writer = ctx
+            .root
+            .create_file(rel, Some(e.uncompressed_size), ctx.mode)?;
         let n = run_entry((&mut stream).take(e.span.len()), e, writer)?;
-        progress.on_event(ProgressEvent::EntryDone {
+        if let Some(j) = ctx.journal {
+            j.append(&JournalEntry {
+                i: e.index,
+                name: e.name.clone(),
+                size: n,
+                crc: e.crc32,
+            })?;
+        }
+        ctx.progress.on_event(ProgressEvent::EntryDone {
             path: e.name.clone(),
             bytes: n,
         });
         pos = e.span.end;
         files += 1;
         bytes += n;
+        if let Some((counter, limit)) = ctx.abort_after {
+            if counter.fetch_add(1, Ordering::SeqCst) + 1 >= limit {
+                return Err(Error::Cancelled);
+            }
+        }
     }
     Ok((files, bytes))
 }

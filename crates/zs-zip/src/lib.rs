@@ -7,6 +7,7 @@ pub mod eocd;
 pub mod extract;
 pub mod local;
 pub mod plan;
+pub mod resume;
 pub mod units;
 
 pub use decode::run_entry;

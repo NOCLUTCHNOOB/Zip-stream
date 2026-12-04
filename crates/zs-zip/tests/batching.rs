@@ -52,6 +52,8 @@ async fn run(src: Arc<HttpSource>, dest: &Path, cfg: Config) -> Result<ExtractRe
             sink: SinkOptions::default(),
             progress: Arc::new(NullProgress),
             cancel: CancellationToken::new(),
+            journal: None,
+            check_space: false,
         },
     )
     .await

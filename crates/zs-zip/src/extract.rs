@@ -14,11 +14,13 @@ use zs_core::{
 };
 use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
 use zs_sink::{
-    dos_to_system_time, sanitize_entry_path, DestRoot, LimitTracker, OpenMode, RelPath, SinkOptions,
+    check_header, dos_to_system_time, ensure_space, sanitize_entry_path, DestRoot, Journal,
+    LimitTracker, OpenMode, RelPath, SinkOptions, JOURNAL_DIR,
 };
 
 use crate::plan::{EntryKind, Method, ZipEntryPlan, ZipPlan};
-use crate::units::{make_units, memory_plan, run_unit};
+use crate::resume::{data_entries, header_for, plan_with_resume};
+use crate::units::{make_units, memory_plan, run_unit, UnitCtx};
 
 pub struct ExtractOptions {
     pub cfg: Config,
@@ -26,6 +28,20 @@ pub struct ExtractOptions {
     pub sink: SinkOptions,
     pub progress: Arc<dyn ProgressSink>,
     pub cancel: CancellationToken,
+    /// `Some` turns on the resume journal in `<dest>/.zipstream`.
+    pub journal: Option<JournalOptions>,
+    /// Refuse to start when the remaining bytes do not fit on the disk.
+    pub check_space: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JournalOptions {
+    /// Ignore (delete) an existing journal and re-extract everything, overwriting files.
+    pub restart: bool,
+    /// Re-hash files the journal lists as done before skipping them.
+    pub verify: bool,
+    /// `sync_all` after every journal line.
+    pub durable: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +52,9 @@ pub struct ExtractReport {
     pub bytes_written: u64,
     /// Range requests issued by the extraction (not counting planning).
     pub requests: u64,
+    /// Files (already counted in `files`) found complete from an earlier run and not fetched.
+    pub resumed_files: u64,
+    pub resumed_bytes: u64,
 }
 
 pub(crate) struct Prepared {
@@ -45,18 +64,32 @@ pub(crate) struct Prepared {
     pub files: u64,
     pub dirs: u64,
     pub skipped: u64,
+    pub resumed_files: u64,
+    pub resumed_bytes: u64,
 }
 
 /// Everything that can be decided and done before downloading a single data byte: validate
 /// every name, method and size (so a hostile archive writes nothing at all), create the
 /// directories and empty files, and skip symlinks with a warning.
+#[cfg(test)]
 pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared> {
-    // Pass 1: no filesystem access, whole-archive validation.
+    let rels = validate(plan, opts)?;
+    materialize(plan, rels, opts, None, OpenMode::CreateNew)
+}
+
+/// Pass 1: no filesystem access, whole-archive validation. Returns each entry's safe path.
+pub(crate) fn validate(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Vec<RelPath>> {
     let limits = LimitTracker::new(&opts.cfg);
     let mut seen = HashSet::new();
     let mut rels = Vec::with_capacity(plan.entries.len());
     for e in &plan.entries {
         let rel = sanitize_entry_path(&e.name)?;
+        if rel.components().first().map(String::as_str) == Some(JOURNAL_DIR) {
+            return Err(Error::UnsafePath(format!(
+                "{} collides with the resume journal directory",
+                e.name
+            )));
+        }
         if e.kind == EntryKind::File {
             if let Method::Other(m) = e.method {
                 return Err(Error::Unsupported(format!("zip method {m} ({})", e.name)));
@@ -72,12 +105,23 @@ pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared>
         }
         rels.push(rel);
     }
+    Ok(rels)
+}
 
-    // Pass 2: touch the filesystem.
+/// Pass 2: touch the filesystem. `remaining` (positions in `plan.entries`) limits the data
+/// work when resuming; `None` means every data entry.
+pub(crate) fn materialize(
+    plan: &ZipPlan,
+    rels: Vec<RelPath>,
+    opts: &ExtractOptions,
+    remaining: Option<&HashSet<usize>>,
+    mode: OpenMode,
+) -> Result<Prepared> {
     let root = Arc::new(DestRoot::new(&opts.dest, opts.sink.clone())?);
     let (mut files, mut dirs, mut skipped) = (0u64, 0u64, 0u64);
+    let (mut resumed_files, mut resumed_bytes) = (0u64, 0u64);
     let mut work = Vec::new();
-    for (e, rel) in plan.entries.iter().zip(rels) {
+    for (pos, (e, rel)) in plan.entries.iter().zip(rels).enumerate() {
         match e.kind {
             EntryKind::Dir => {
                 root.create_dir(&rel, e.unix_mode)?;
@@ -91,10 +135,17 @@ pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared>
                 )));
             }
             EntryKind::File if e.uncompressed_size == 0 && e.compressed_size == 0 => {
-                let w = root.create_file(&rel, Some(0), OpenMode::CreateNew)?;
+                let w = root.create_file(&rel, Some(0), mode)?;
                 let mtime = dos_to_system_time(e.dos_time.0, e.dos_time.1);
                 w.finish(Some(e.crc32), mtime, e.unix_mode.filter(|m| m & 0o400 != 0))?;
                 files += 1;
+            }
+            EntryKind::File if remaining.is_some_and(|r| !r.contains(&pos)) => {
+                // Finished in an earlier run. Register the name for collision checks only.
+                root.resolve_file(&rel)?;
+                files += 1;
+                resumed_files += 1;
+                resumed_bytes += e.uncompressed_size;
             }
             EntryKind::File => work.push((e.clone(), rel)),
         }
@@ -105,7 +156,33 @@ pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared>
         files,
         dirs,
         skipped,
+        resumed_files,
+        resumed_bytes,
     })
+}
+
+#[cfg(feature = "test-hooks")]
+fn abort_limit() -> Option<u64> {
+    std::env::var("ZIPSTREAM_TEST_ABORT_AFTER_ENTRIES")
+        .ok()?
+        .parse()
+        .ok()
+}
+#[cfg(not(feature = "test-hooks"))]
+fn abort_limit() -> Option<u64> {
+    None
+}
+
+#[cfg(feature = "test-hooks")]
+fn fake_free_space() -> Option<u64> {
+    std::env::var("ZIPSTREAM_FAKE_FREE_SPACE")
+        .ok()?
+        .parse()
+        .ok()
+}
+#[cfg(not(feature = "test-hooks"))]
+fn fake_free_space() -> Option<u64> {
+    None
 }
 
 /// Counts range requests made through it.
@@ -152,7 +229,49 @@ pub async fn extract_zip(
         compressed: plan.total_compressed,
         uncompressed: plan.total_uncompressed,
     });
-    let prepared = prepare(&plan, &opts)?;
+    let rels = validate(&plan, &opts)?;
+
+    // Resume: decide what is already done before touching the destination.
+    let jdir = opts.dest.join(JOURNAL_DIR);
+    let header = header_for(&plan, src.identity());
+    let mut done = Vec::new();
+    let mut resuming = false;
+    let mut had_journal = false;
+    if let Some(jo) = &opts.journal {
+        if jo.restart {
+            Journal::discard(&jdir)?;
+            resuming = true; // files of the earlier run may be overwritten
+        } else if let Some((old, entries)) = Journal::load(&jdir)? {
+            check_header(&old, &header)?;
+            done = entries;
+            resuming = true;
+            had_journal = true;
+        }
+    }
+    let verify = opts.journal.as_ref().is_some_and(|j| j.verify);
+    let (remaining, bytes_remaining) = plan_with_resume(&plan, &opts.dest, &done, verify);
+    if opts.check_space {
+        ensure_space(&opts.dest, bytes_remaining, fake_free_space())?;
+    }
+    let journal: Option<Arc<Journal>> = match &opts.journal {
+        None => None,
+        Some(jo) if had_journal => Some(Arc::new(Journal::open_append(&jdir, jo.durable)?)),
+        Some(jo) => Some(Arc::new(Journal::create(&jdir, &header, jo.durable)?)),
+    };
+    let remaining_set: std::collections::HashSet<usize> = remaining.iter().copied().collect();
+    let all_data = data_entries(&plan).count();
+    let mode = if resuming {
+        OpenMode::Truncate
+    } else {
+        OpenMode::CreateNew
+    };
+    let prepared = materialize(
+        &plan,
+        rels,
+        &opts,
+        (remaining.len() != all_data).then_some(&remaining_set),
+        mode,
+    )?;
     let counting = Arc::new(CountingSource {
         inner: src,
         requests: AtomicU64::new(0),
@@ -165,10 +284,13 @@ pub async fn extract_zip(
         files: prepared.files,
         dirs: prepared.dirs,
         skipped: prepared.skipped,
+        resumed_files: prepared.resumed_files,
+        resumed_bytes: prepared.resumed_bytes,
         ..ExtractReport::default()
     };
     let units = make_units(prepared.work, opts.cfg.batch_target);
     let mem = memory_plan(&opts.cfg, units.len());
+    let abort = abort_limit().map(|n| (Arc::new(AtomicU64::new(0)), n));
     let mut first_err: Option<Error> = None;
     let mut set: JoinSet<Result<(u64, u64)>> = JoinSet::new();
 
@@ -214,16 +336,19 @@ pub async fn extract_zip(
         let root = prepared.root.clone();
         let progress = opts.progress.clone();
         let handle = handle.clone();
+        let journal = journal.clone();
+        let abort = abort.clone();
         set.spawn(async move {
             let fetched = unit.range.len();
             let out = tokio::task::spawn_blocking(move || {
-                run_unit(
-                    reader.into_blocking_read(handle),
-                    &unit,
-                    &root,
-                    progress.as_ref(),
-                )
-                .map(|r| (r, progress))
+                let ctx = UnitCtx {
+                    root: &root,
+                    progress: progress.as_ref(),
+                    mode,
+                    journal: journal.as_deref(),
+                    abort_after: abort.as_ref().map(|(c, n)| (c.as_ref(), *n)),
+                };
+                run_unit(reader.into_blocking_read(handle), &unit, &ctx).map(|r| (r, progress))
             })
             .await
             .map_err(join_error)??;
@@ -240,8 +365,21 @@ pub async fn extract_zip(
     }
     report.requests = counting.requests.load(Ordering::SeqCst);
     match first_err {
-        Some(e) => Err(e),
-        None => Ok(report),
+        Some(e) => {
+            if let Some(j) = &journal {
+                let _ = j.flush(); // keep what finished, so a rerun can skip it
+            }
+            Err(e)
+        }
+        None => {
+            if let Some(j) = journal {
+                match Arc::try_unwrap(j) {
+                    Ok(j) => j.finish()?,
+                    Err(_) => Journal::discard(&jdir)?,
+                }
+            }
+            Ok(report)
+        }
     }
 }
 
@@ -286,6 +424,8 @@ mod tests {
             sink: SinkOptions::default(),
             progress,
             cancel: CancellationToken::new(),
+            journal: None,
+            check_space: false,
         }
     }
 

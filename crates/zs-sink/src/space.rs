@@ -20,6 +20,36 @@ pub fn available_space(path: &Path) -> Result<u64> {
     Ok(fs4::available_space(path)?)
 }
 
+/// Refuses to start when `needed` bytes (plus a safety margin of max(2%, 64 MiB)) do not fit
+/// on the filesystem that holds (or will hold) `dest`. `free_override` replaces the real free
+/// space (tests). The error reads `need X, have Y`.
+pub fn ensure_space(dest: &Path, needed: u64, free_override: Option<u64>) -> Result<()> {
+    let have = match free_override {
+        Some(v) => v,
+        None => {
+            // `dest` may not exist yet: ask the nearest existing ancestor.
+            let mut probe = dest;
+            while !probe.exists() {
+                match probe.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => probe = p,
+                    _ => {
+                        probe = Path::new(".");
+                        break;
+                    }
+                }
+            }
+            available_space(probe)?
+        }
+    };
+    let margin = (needed / 50).max(64 * 1024 * 1024);
+    if needed.saturating_add(margin) > have {
+        return Err(zs_core::Error::LimitExceeded(format!(
+            "need {needed} bytes (plus margin {margin}), have {have}"
+        )));
+    }
+    Ok(())
+}
+
 /// Grows `file` to exactly `len` bytes, reserving blocks when the platform can.
 pub fn preallocate(file: &File, len: u64) -> Result<Prealloc> {
     let kind = match file.allocate(len) {
@@ -40,6 +70,19 @@ mod tests {
     fn available_space_is_nonzero() {
         let d = tempfile::tempdir().unwrap();
         assert!(available_space(d.path()).unwrap() > 0);
+    }
+
+    #[test]
+    fn ensure_space_margin_and_override() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(ensure_space(d.path(), 0, Some(64 * 1024 * 1024)).is_ok());
+        assert!(ensure_space(d.path(), 0, Some(1000)).is_err());
+        let gb = 1u64 << 30;
+        assert!(ensure_space(d.path(), gb, Some(gb + gb / 50 + 64 * 1024 * 1024)).is_ok());
+        let e = ensure_space(d.path(), gb, Some(gb)).unwrap_err();
+        assert!(e.to_string().contains("need"), "{e}");
+        // A destination that does not exist yet is judged by its nearest existing ancestor.
+        assert!(ensure_space(&d.path().join("a/b/c"), 1, None).is_ok());
     }
 
     #[test]
