@@ -2214,9 +2214,22 @@ dependencies = [
 name = "zs-stream"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "crc32fast",
+ "flate2",
+ "futures",
+ "reqwest",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
  "zs-core",
+ "zs-net",
  "zs-reader",
  "zs-sink",
+ "zs-testkit",
+ "zs-zip",
+ "zstd",
 ]
 
 [[package]]

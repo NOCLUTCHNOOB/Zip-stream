@@ -1,1 +1,15 @@
-//! Placeholder, filled in by a later part.
+//! Mode B: streaming extraction of gzip, zstd and tar archives in one pass.
+//!
+//! The compressed bytes arrive through one `Read` (parallel ordered blocks when the server
+//! supports ranges, a single connection when it does not), pass through a decoder and go
+//! straight to their final files. Nothing but the output is ever written.
+
+pub mod decode;
+pub mod meter;
+pub mod run;
+pub mod single;
+pub mod source;
+pub mod tar_extract;
+
+pub use run::extract_stream;
+pub use single::single_file_name;

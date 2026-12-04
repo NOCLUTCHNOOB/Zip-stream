@@ -44,7 +44,7 @@ pub fn data_entries(plan: &ZipPlan) -> impl Iterator<Item = usize> + '_ {
         .map(|(i, _)| i)
 }
 
-fn file_crc(path: &Path) -> Option<u32> {
+pub fn file_crc(path: &Path) -> Option<u32> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = crc32fast::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
