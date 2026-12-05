@@ -192,6 +192,29 @@ impl Window {
         None
     }
 
+    /// End-game duplicate: once every block of the range has been claimed, offers the
+    /// in-flight block that has been running the longest (and for at least `min_age`) for a
+    /// second fetch. Never more than 2 copies of a block.
+    pub fn claim_endgame(&mut self, now: Instant, min_age: Duration) -> Option<usize> {
+        if self.failed || self.terminated || !self.exhausted() {
+            return None;
+        }
+        let mut best: Option<(usize, Duration)> = None;
+        for (pos, slot) in self.slots.iter().enumerate() {
+            if let Slot::InFlight { since, copies } = slot {
+                let age = now.saturating_duration_since(*since);
+                if *copies < 2 && age >= min_age && best.is_none_or(|(_, a)| age > a) {
+                    best = Some((pos, age));
+                }
+            }
+        }
+        let (pos, _) = best?;
+        if let Slot::InFlight { copies, .. } = &mut self.slots[pos] {
+            *copies += 1;
+        }
+        Some(self.head + pos)
+    }
+
     /// Advances the consumer: returns the head block if ready, otherwise the failure (once)
     /// or `Pending`.
     pub fn advance(&mut self) -> Next {
@@ -326,6 +349,41 @@ mod tests {
             None,
             "head is ready"
         );
+    }
+
+    #[test]
+    fn endgame_needs_everything_claimed_and_picks_the_oldest() {
+        let mut w = win(40, 10, 8); // 4 blocks
+        let t0 = Instant::now();
+        let min = Duration::from_millis(100);
+        w.claim_next(t0 + Duration::from_millis(30)); // block 0, newest
+        w.claim_next(t0); // block 1, oldest
+        w.claim_next(t0 + Duration::from_millis(10)); // block 2
+        let late = t0 + Duration::from_secs(1);
+        assert_eq!(
+            w.claim_endgame(late, min),
+            None,
+            "block 3 is still unclaimed"
+        );
+        w.claim_next(t0 + Duration::from_millis(20)); // block 3
+        assert_eq!(w.claim_endgame(late, min), Some(1), "oldest first");
+        assert_eq!(w.claim_endgame(late, min), Some(2));
+        assert_eq!(w.claim_endgame(late, min), Some(3));
+        assert_eq!(w.claim_endgame(late, min), Some(0));
+        assert_eq!(w.claim_endgame(late, min), None, "max two copies each");
+    }
+
+    #[test]
+    fn endgame_respects_min_age_and_skips_ready_blocks() {
+        let mut w = win(20, 10, 4);
+        let t0 = Instant::now();
+        w.claim_next(t0);
+        w.claim_next(t0);
+        let min = Duration::from_millis(100);
+        assert_eq!(w.claim_endgame(t0 + Duration::from_millis(50), min), None);
+        w.complete(0, data(&w, 0));
+        assert_eq!(w.claim_endgame(t0 + Duration::from_secs(1), min), Some(1));
+        assert_eq!(w.claim_endgame(t0 + Duration::from_secs(1), min), None);
     }
 
     #[test]

@@ -78,9 +78,31 @@ struct Shared {
     peak_active: AtomicUsize,
     /// Bytes of completed blocks (fallback throughput signal).
     completed_bytes: AtomicU64,
+    /// Moving average of block fetch time in microseconds (0 = no sample yet).
+    avg_fetch_us: AtomicU64,
+    /// Floor for the age at which an end-game duplicate may start.
+    endgame_floor: Duration,
 }
 
 impl Shared {
+    /// Age at which an in-flight block counts as straggling: twice the typical fetch time,
+    /// but never below the floor.
+    fn endgame_min_age(&self) -> Duration {
+        let avg = Duration::from_micros(self.avg_fetch_us.load(Ordering::Relaxed));
+        (avg * 2).max(self.endgame_floor)
+    }
+
+    fn note_fetch(&self, took: Duration) {
+        let us = took.as_micros().min(u64::MAX as u128) as u64;
+        let old = self.avg_fetch_us.load(Ordering::Relaxed);
+        let new = if old == 0 {
+            us.max(1)
+        } else {
+            (old * 3 + us) / 4
+        };
+        self.avg_fetch_us.store(new, Ordering::Relaxed);
+    }
+
     fn lock(&self) -> MutexGuard<'_, Window> {
         self.window.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -112,6 +134,8 @@ impl OrderedRangeReader {
             active: AtomicUsize::new(0),
             peak_active: AtomicUsize::new(0),
             completed_bytes: AtomicU64::new(0),
+            avg_fetch_us: AtomicU64::new(0),
+            endgame_floor: p.hedge_after.min(Duration::from_millis(50)),
         });
         let mut tasks = JoinSet::new();
         if n_blocks > 0 {
@@ -255,22 +279,44 @@ async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: Connection
             }
             continue;
         }
+        let mut endgame = false;
         let claim = {
             let mut w = shared.lock();
             if w.is_failed() || shared.cancel.is_cancelled() {
                 return;
             }
-            match w.claim_next(Instant::now()) {
-                Some(idx) => Some((idx, w.block_range(idx))),
-                None if w.exhausted() || w.is_done() => return,
+            let now = Instant::now();
+            match w.claim_next(now) {
+                Some(idx) => Some((idx, w.block_range(idx), false)),
+                None if w.is_done() => return,
+                // Nothing left to claim: help finish the slowest in-flight block.
+                None if w.exhausted() => {
+                    endgame = true;
+                    w.claim_endgame(now, shared.endgame_min_age())
+                        .map(|idx| (idx, w.block_range(idx), true))
+                }
                 None => None,
             }
         };
         match claim {
-            Some((idx, range)) => fetch_block(&shared, &src, &gate, idx, range).await,
+            Some((idx, range, duplicate)) => {
+                if duplicate {
+                    shared.hedges.fetch_add(1, Ordering::SeqCst);
+                }
+                fetch_block(&shared, &src, &gate, idx, range).await;
+            }
             None => {
+                // In the end-game, eligibility depends on time, so poll.
+                let poll = async {
+                    if endgame {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
                 tokio::select! {
                     _ = &mut notified => {}
+                    _ = poll => {}
                     _ = shared.cancel.cancelled() => return,
                 }
             }
@@ -322,6 +368,7 @@ async fn fetch_block(
             Err(_) => return,
         },
     };
+    let started = Instant::now();
     let result = tokio::select! {
         _ = shared.cancel.cancelled() => return,
         r = src.read_range(range) => r,
@@ -341,6 +388,7 @@ async fn fetch_block(
     match result {
         Ok(bytes) => {
             shared.fetched.fetch_add(1, Ordering::SeqCst);
+            shared.note_fetch(started.elapsed());
             shared
                 .completed_bytes
                 .fetch_add(range.len(), Ordering::Relaxed);
@@ -583,6 +631,38 @@ mod tests {
             t.elapsed()
         );
         assert!(shared.hedges.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn endgame_duplicates_a_stalled_middle_block_and_never_more_than_twice() {
+        let data = pseudo_random(21, 16 * 64 * 1024);
+        let max_copies = Arc::new(AtomicUsize::new(0));
+        let seen = max_copies.clone();
+        let src = Arc::new(MemSource::new(data.clone()).with_delay_hook(Arc::new(
+            move |r, prior| {
+                seen.fetch_max(prior as usize + 1, Ordering::SeqCst);
+                if r.start == 5 * 64 * KIB && prior == 0 {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::ZERO
+                }
+            },
+        )));
+        // hedge_after is far away: only the end-game rule can save this download.
+        let mut p = params(ByteRange::new(0, data.len() as u64), 64 * KIB, 16, 8);
+        p.hedge_after = Duration::from_secs(60);
+        let t = Instant::now();
+        let r = OrderedRangeReader::spawn(src, p, ConnectionGate::new(8), CancellationToken::new());
+        let stats = r.stats_handle();
+        let got = collect(r).await.unwrap();
+        assert!(got == data);
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(stats.get().hedges >= 1);
+        assert!(max_copies.load(Ordering::SeqCst) <= 2);
     }
 
     #[tokio::test]
