@@ -17,6 +17,7 @@ liblzma = { workspace = true, features = ["parallel"] }
 zstd.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 zs-core.workspace = true
+sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [dev-dependencies]
 reqwest.workspace = true

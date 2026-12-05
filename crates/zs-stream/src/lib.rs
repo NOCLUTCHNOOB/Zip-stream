@@ -8,6 +8,7 @@ pub mod decode;
 pub mod meter;
 pub mod parallel;
 pub mod run;
+pub mod sevenz;
 pub mod single;
 pub mod source;
 pub mod tar_extract;
@@ -16,4 +17,5 @@ pub mod zip_stream;
 pub mod zstd_seekable;
 
 pub use run::extract_stream;
+pub use sevenz::extract_sevenz;
 pub use single::single_file_name;
