@@ -71,3 +71,9 @@
 | 2026-12-05 | 13 | `pick_steal` takes `elapsed` per candidate instead of `now`/slots; extra `pick_hedge` (projected-finish duplicate) | Pure and testable without clocks; measured: stealing alone was not enough to beat hedge-only timing for a slow block already cut short |
 | 2026-12-05 | 13 | `--connections auto|N`: `auto` only adapts streamed archives; ranged zip and `get` use 8 | Mode A and Mode C have no controller yet |
 | 2026-12-05 | 13 | zs-testkit: `global_bps`, `slow_connections` (axum ConnectInfo); zs-net/zs-zip forward the new trait methods | Plan allows testkit and zs-core/source.rs edits |
+| 2026-12-05 | 14 | Fixtures are generated at test time by sevenz-rust2's writer (zs-testkit `sevenz.rs`), not by `scripts/make_7z_fixtures.sh` with committed binaries | No `7z` binary in the sandbox. Weakness: writer and reader share a library, so interop is only checked by the real 7-Zip archive in BENCH |
+| 2026-12-05 | 14 | New dependency sevenz-rust2 0.27 (default-features off; bzip2, deflate, ppmd, aes256), zs-testkit adds its `compress` feature | Plan |
+| 2026-12-05 | 14 | `extract_sevenz(src, ExtractOptions)` reuses zs-zip's `ExtractOptions`/`ExtractReport`/`CountingSource`/`memory_plan`; `journal` only selects overwrite (`restart`), no 7z journal | Keeps one scheduler shape; resume is a later job |
+| 2026-12-05 | 14 | Folders with several pack streams are buffered (<= 256 MiB) rather than streamed | The decoder jumps between pack streams |
+| 2026-12-05 | 14 | `zs-zip::decode` is used for `io_to_error`; ratio check is per folder (`unpack/pack > max_ratio`, folders over 1 MiB), per-file checks use `LimitTracker::check_entry(size, size)` | 7z has no per-file compressed size in a solid folder |
+| 2026-12-05 | 14 | 7z over a server without ranges returns `Unsupported` | The header is at the end of the file |

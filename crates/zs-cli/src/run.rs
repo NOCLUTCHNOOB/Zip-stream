@@ -75,10 +75,10 @@ fn container_name(c: Container) -> &'static str {
 
 fn unsupported(c: Container) -> Error {
     let planned = match c {
-        Container::SevenZ => "Part 14",
         Container::Rar4 | Container::Rar5 => "Part 15",
         Container::Gzip
         | Container::Zstd
+        | Container::SevenZ
         | Container::Xz
         | Container::Tar
         | Container::Bzip2
@@ -222,6 +222,15 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
             tracing::info!("{} entries", plan.entries.len());
             extract_zip(Arc::new(source), plan, opts).await
         }
+        // 7z: one unit per folder; needs random access to read the header at the end.
+        (ProbeOutcome::Ranged { source, .. }, Container::SevenZ) => {
+            zs_stream::extract_sevenz(Arc::new(source), opts).await
+        }
+        (ProbeOutcome::NoRange { .. }, Container::SevenZ) => {
+            return Err(Error::Unsupported(
+                "7z archives need a server that supports range requests".into(),
+            ))
+        }
         // Zip without ranges (one stream), gzip, zstd and tar: Mode B.
         (
             outcome,
@@ -361,9 +370,9 @@ mod tests {
 
     #[test]
     fn unsupported_names_the_part() {
-        let e = unsupported(Container::SevenZ).to_string();
+        let e = unsupported(Container::Rar5).to_string();
         assert!(
-            e.contains("not supported yet") && e.contains("Part 14"),
+            e.contains("not supported yet") && e.contains("Part 15"),
             "{e}"
         );
     }

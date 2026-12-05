@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 14 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH numbers are loopback only; Mode A (zip units) and Mode C (`get`) do not adapt connections yet.
+Part 15 (see the plan: RAR). Open: CI never ran; Windows/macOS untested; no resume journal for 7z; BCJ2 folders (buffered path) have no fixture; 7z needs range support.
 
 ## Part log
 
@@ -74,3 +74,9 @@ Part 14 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH number
 - Exit gate: `cargo test -p zs-reader` passes (lib + steal tests repeated 20 times, 0 failures); slow-channel test passes (1.46x all-fast).
 - Adversarial review: victim past its limit: HttpSource stops after the chunk that reaches the limit and the window trims to the split point (property test over 200 schedules, overshoot included); overlap: parts are `[0,at)` and `[at,len)` by construction; steal after the first part finished: `apply_steal` refuses non-in-flight, hedged, already split or already-past-the-split victims; controller oscillation: frozen state plus a 5-sample (10 s) hold after throttling; HTTP/2: recorded in BENCH.
 - Gotchas: `RangeCtl.received` is reset on every retry attempt; a hedge copy that returns the whole block overrides split parts; thief failure fails the block unless another copy finishes it first; the controller samples `RangeSource::bytes_received` (per chunk) because per-block completion is too lumpy at 4 MiB blocks.
+
+### Part 14: 7z
+- Spike result (sevenz-rust2 0.27): `Archive::read_with_memory_limit(&mut R: Read+Seek, &Password, kb)` parses from any Read+Seek; `BlockDecoder::new_with_memory_limit(threads, kb, block_index, &Archive, &Password, &mut R).for_each_entries(..)` decodes one folder and verifies each file's CRC. For single-pack-stream folders the decoder seeks once to the folder's first byte and then only reads forward; folders with several pack streams (BCJ2) seek between them (`SharedBoundedReader`), so those are buffered in memory (cap 256 MiB) instead of streamed.
+- Done: `zs-stream/src/sevenz/{mod,remote_seek,plan,folder}.rs`, `extract_sevenz`, CLI routing (needs ranges), fixtures in `zs-testkit/src/sevenz.rs`, 11 integration tests + 4 unit tests + 1 CLI e2e. A real 7-Zip archive extracted by hand (BENCH).
+- Not done: resume journal for 7z, BCJ2 test fixture (the writer has no BCJ2 encoder), 7z over a server without ranges (clear error instead), PPMd/AES decode paths beyond detection.
+- Gotchas: decode errors come back as `io::Error` wrapping the crate's error, so `folder.rs` maps `ChecksumVerificationFailed` to `Corrupt`; `From<NtTime> for SystemTime` panics on huge dates, so times are converted by hand; symlinks inside a folder still have to be read and discarded; `sevenz-rust2` default features are off (only bzip2, deflate, ppmd, aes256), so zstd/brotli/lz4 coders report `Unsupported`.

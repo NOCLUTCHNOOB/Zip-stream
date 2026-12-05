@@ -83,3 +83,10 @@ Server: 2 MiB/s per connection, 8 workers.
 - HTTP/2 multiplexes requests as streams on one connection: all of this still works, but
   per-connection throttles and "slow channel" are not the same thing there, so gains will
   differ. Not measured.
+
+## Part 14: 7z (real archive, by hand)
+
+`zipstream extract https://github.com/ip7z/7zip/releases/download/24.09/7z2409-src.7z`
+(made by 7-Zip itself, one solid folder, LZMA2): 1290 files, 9.9 MB unpacked, 1.17 s wall,
+1 data request after the header, every file CRC-checked. Non-solid fan-out is only measured
+on synthetic archives (tests: at most folders + 4 requests for 40 folders).

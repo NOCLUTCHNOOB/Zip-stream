@@ -352,9 +352,9 @@ async fn failures_have_clear_messages_and_exit_codes() {
     assert_eq!(tree(&dest), expected(&files));
     assert_eq!(s.requests_for("/f.zip").len(), 1);
 
-    // A container that is not implemented yet (7z).
+    // A container that is not implemented yet (RAR 5).
     let s = serve(
-        vec![b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, 0, 4],
+        vec![b'R', b'a', b'r', b'!', 0x1A, 0x07, 0x01, 0x00],
         Behavior::default(),
     )
     .await;
@@ -488,4 +488,37 @@ async fn extract_on_a_plain_file_points_to_get() {
     let o = zipstream(extract_args(&s, &tmp.path().join("o"), &[]), vec![]).await;
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("zipstream get"), "{}", stderr(&o));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sevenz_extracts_through_the_cli_and_needs_ranges() {
+    use zs_testkit::sevenz::{lzma2, sevenz, Item};
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+    let items = vec![
+        Item::File("a/x.bin", data.clone()),
+        Item::File("b.txt", b"hello".to_vec()),
+        Item::Empty("e.txt"),
+        Item::Dir("emptydir"),
+    ];
+    let archive = sevenz(&items, 1, lzma2());
+    let s = serve(archive.clone(), Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(extract_args(&s, &dest, &[]), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(dest.join("a/x.bin")).unwrap(), data);
+    assert_eq!(std::fs::read(dest.join("b.txt")).unwrap(), b"hello");
+    assert!(dest.join("emptydir").is_dir() && dest.join("e.txt").is_file());
+
+    let s = serve(
+        archive,
+        Behavior {
+            ranges: false,
+            ..Behavior::default()
+        },
+    )
+    .await;
+    let o = zipstream(extract_args(&s, &tmp.path().join("n"), &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("range"), "{}", stderr(&o));
 }
