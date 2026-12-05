@@ -2199,9 +2199,19 @@ dependencies = [
 name = "zs-raw"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
+ "crc32fast",
+ "futures",
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "tokio-util",
  "zs-core",
+ "zs-net",
  "zs-reader",
  "zs-sink",
+ "zs-testkit",
 ]
 
 [[package]]

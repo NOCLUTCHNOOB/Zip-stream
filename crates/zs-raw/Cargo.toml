@@ -5,7 +5,23 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only hook (env ZIPSTREAM_TEST_ABORT_AFTER_BLOCKS); enabled through zs-cli dev-dependencies.
+test-hooks = []
+
 [dependencies]
 zs-core.workspace = true
 zs-reader.workspace = true
 zs-sink.workspace = true
+bytes.workspace = true
+crc32fast.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+zs-testkit.workspace = true
+zs-net.workspace = true
+tempfile = "3.27.0"
+async-trait.workspace = true
+reqwest.workspace = true
