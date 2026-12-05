@@ -221,6 +221,12 @@ impl RangeSource for CountingSource {
     async fn open_full_stream(&self) -> Result<ByteStream> {
         self.inner.open_full_stream().await
     }
+    fn throttle_events(&self) -> u64 {
+        self.inner.throttle_events()
+    }
+    fn bytes_received(&self) -> u64 {
+        self.inner.bytes_received()
+    }
 }
 
 fn join_error(e: tokio::task::JoinError) -> Error {
@@ -342,6 +348,7 @@ pub async fn extract_zip(
             window_blocks: mem.window_blocks.min(blocks.max(2)),
             workers: opts.cfg.connections.min(blocks).max(1),
             hedge_after: Duration::from_secs(3),
+            adaptive: None,
         };
         let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
         let root = prepared.root.clone();

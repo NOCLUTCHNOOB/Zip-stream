@@ -26,6 +26,9 @@ pub struct Config {
     pub unit_concurrency: usize,
     /// Threads decoding independent xz blocks / zstd frames in parallel.
     pub decode_threads: usize,
+    /// Treat `connections` as a maximum and let the AIMD controller pick the active count
+    /// (Mode B reader only).
+    pub adaptive_connections: bool,
 }
 
 impl Default for Config {
@@ -46,6 +49,7 @@ impl Default for Config {
             decode_threads: std::thread::available_parallelism()
                 .map_or(1, |n| n.get())
                 .min(4),
+            adaptive_connections: false,
         }
     }
 }

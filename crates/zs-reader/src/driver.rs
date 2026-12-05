@@ -1,6 +1,6 @@
 //! Workers, hedging and the consumer side of the reader.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zs_core::{ByteRange, Config, Error, RangeSource, Result};
 
+use crate::controller::{Controller, Sample};
 use crate::gate::ConnectionGate;
 use crate::window::{Next, Window};
 
@@ -23,6 +24,15 @@ pub struct ReaderParams {
     pub workers: usize,
     /// A head block in flight this long is fetched a second time.
     pub hedge_after: Duration,
+    /// `Some`: `workers` is the maximum and a controller picks how many are active.
+    pub adaptive: Option<AdaptiveParams>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AdaptiveParams {
+    pub start: usize,
+    /// Time between controller samples.
+    pub interval: Duration,
 }
 
 impl ReaderParams {
@@ -33,6 +43,10 @@ impl ReaderParams {
             window_blocks: ((cfg.window_bytes / cfg.block_size.max(1)) as usize).max(2),
             workers: cfg.connections,
             hedge_after: Duration::from_secs(3),
+            adaptive: cfg.adaptive_connections.then(|| AdaptiveParams {
+                start: cfg.connections.min(4),
+                interval: Duration::from_secs(2),
+            }),
         }
     }
 }
@@ -44,6 +58,10 @@ pub struct ReaderStats {
     /// Duplicate fetches started for a stalled head block.
     pub hedges: u64,
     pub blocks_fetched: u64,
+    /// Workers currently allowed to fetch.
+    pub active_workers: usize,
+    /// Largest value `active_workers` took.
+    pub peak_active_workers: usize,
 }
 
 struct Shared {
@@ -55,6 +73,11 @@ struct Shared {
     cancel: CancellationToken,
     hedges: AtomicU64,
     fetched: AtomicU64,
+    /// Workers with an index below this value may fetch.
+    active: AtomicUsize,
+    peak_active: AtomicUsize,
+    /// Bytes of completed blocks (fallback throughput signal).
+    completed_bytes: AtomicU64,
 }
 
 impl Shared {
@@ -86,11 +109,23 @@ impl OrderedRangeReader {
             cancel: cancel.child_token(),
             hedges: AtomicU64::new(0),
             fetched: AtomicU64::new(0),
+            active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            completed_bytes: AtomicU64::new(0),
         });
         let mut tasks = JoinSet::new();
         if n_blocks > 0 {
-            for _ in 0..p.workers.clamp(1, n_blocks) {
-                tasks.spawn(worker(shared.clone(), src.clone(), gate.clone()));
+            let n_workers = p.workers.clamp(1, n_blocks);
+            let start = p
+                .adaptive
+                .map_or(n_workers, |a| a.start.clamp(1, n_workers));
+            shared.active.store(start, Ordering::SeqCst);
+            shared.peak_active.store(start, Ordering::SeqCst);
+            for idx in 0..n_workers {
+                tasks.spawn(worker(shared.clone(), src.clone(), gate.clone(), idx));
+            }
+            if let Some(a) = p.adaptive.filter(|_| n_workers > 1) {
+                tasks.spawn(control(shared.clone(), src.clone(), a, n_workers));
             }
             tasks.spawn(hedger(shared.clone(), src, gate, p.hedge_after));
         }
@@ -155,6 +190,8 @@ impl StatsHandle {
             peak_buffered_bytes: self.shared.lock().peak_claimed_bytes(),
             hedges: self.shared.hedges.load(Ordering::SeqCst),
             blocks_fetched: self.shared.fetched.load(Ordering::SeqCst),
+            active_workers: self.shared.active.load(Ordering::SeqCst),
+            peak_active_workers: self.shared.peak_active.load(Ordering::SeqCst),
         }
     }
 }
@@ -165,11 +202,59 @@ impl Drop for OrderedRangeReader {
     }
 }
 
-async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: ConnectionGate) {
+/// Samples throughput and throttling signals and moves `active` accordingly.
+async fn control(shared: Arc<Shared>, src: Arc<dyn RangeSource>, a: AdaptiveParams, max: usize) {
+    let mut ctl = Controller::new(max, a.start);
+    let total = |s: &Shared, src: &Arc<dyn RangeSource>| {
+        src.bytes_received()
+            .max(s.completed_bytes.load(Ordering::Relaxed))
+    };
+    let mut last_bytes = total(&shared, &src);
+    let mut last_events = src.throttle_events();
+    let mut last_at = Instant::now();
+    loop {
+        tokio::select! {
+            _ = shared.cancel.cancelled() => return,
+            _ = tokio::time::sleep(a.interval) => {}
+        }
+        {
+            let w = shared.lock();
+            if w.is_failed() || w.is_done() {
+                return;
+            }
+        }
+        let now = Instant::now();
+        let secs = now.duration_since(last_at).as_secs_f64().max(1e-3);
+        let (bytes, events) = (total(&shared, &src), src.throttle_events());
+        let sample = Sample {
+            bytes_per_sec: bytes.saturating_sub(last_bytes) as f64 / secs,
+            errors_429_503: events.saturating_sub(last_events).min(u32::MAX as u64) as u32,
+            timeouts: 0,
+        };
+        (last_bytes, last_events, last_at) = (bytes, events, now);
+        let target = ctl.on_sample(sample).target_workers.clamp(1, max);
+        shared.active.store(target, Ordering::SeqCst);
+        shared.peak_active.fetch_max(target, Ordering::SeqCst);
+        shared.work.notify_waiters();
+    }
+}
+
+async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: ConnectionGate, idx: usize) {
     loop {
         let notified = shared.work.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        if idx >= shared.active.load(Ordering::SeqCst) {
+            // Parked by the controller; woken when the target changes.
+            if shared.lock().is_failed() {
+                return;
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = shared.cancel.cancelled() => return,
+            }
+            continue;
+        }
         let claim = {
             let mut w = shared.lock();
             if w.is_failed() || shared.cancel.is_cancelled() {
@@ -256,6 +341,9 @@ async fn fetch_block(
     match result {
         Ok(bytes) => {
             shared.fetched.fetch_add(1, Ordering::SeqCst);
+            shared
+                .completed_bytes
+                .fetch_add(range.len(), Ordering::Relaxed);
             let accepted = shared.lock().complete(idx, bytes);
             if accepted {
                 shared.ready.notify_one();
@@ -302,6 +390,7 @@ mod tests {
             window_blocks,
             workers,
             hedge_after: Duration::from_secs(60),
+            adaptive: None,
         }
     }
 

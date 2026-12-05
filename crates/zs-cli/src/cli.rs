@@ -32,8 +32,10 @@ pub enum Command {
 pub struct ExtractArgs {
     pub url: String,
     pub dest: PathBuf,
-    #[arg(long, default_value_t = 8)]
-    pub connections: usize,
+    /// `auto` (default) adapts up to 16 connections for streamed archives (tar, gz, xz, zst);
+    /// zip with ranges and `get` use 8 unless a number is given.
+    #[arg(long, default_value = "auto", value_parser = parse_connections)]
+    pub connections: Connections,
     #[arg(long, default_value = "4MiB", value_parser = parse_size)]
     pub block_size: u64,
     #[arg(long, default_value = "128MiB", value_parser = parse_size)]
@@ -63,8 +65,9 @@ pub struct GetArgs {
     pub url: String,
     /// Output file (default: the last part of the URL path).
     pub out: Option<PathBuf>,
-    #[arg(long, default_value_t = 8)]
-    pub connections: usize,
+    /// A number, or `auto` (= 8: downloads of one file do not adapt yet).
+    #[arg(long, default_value = "auto", value_parser = parse_connections)]
+    pub connections: Connections,
     #[arg(long, default_value = "4MiB", value_parser = parse_size)]
     pub block_size: u64,
     /// Replace an existing file and ignore an interrupted download.
@@ -78,6 +81,36 @@ pub struct GetArgs {
     pub crc32: Option<u32>,
     #[arg(long)]
     pub no_proxy: bool,
+}
+
+/// `--connections auto|N`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connections {
+    Auto,
+    Fixed(usize),
+}
+
+impl Connections {
+    /// Connections for paths that do not adapt.
+    pub fn fixed_or(self, auto: usize) -> usize {
+        match self {
+            Connections::Auto => auto,
+            Connections::Fixed(n) => n,
+        }
+    }
+}
+
+pub const AUTO_MAX: usize = 16;
+
+fn parse_connections(s: &str) -> Result<Connections, String> {
+    if s.eq_ignore_ascii_case("auto") {
+        return Ok(Connections::Auto);
+    }
+    s.parse::<usize>()
+        .ok()
+        .filter(|n| *n >= 1)
+        .map(Connections::Fixed)
+        .ok_or_else(|| format!("expected `auto` or a number of at least 1, got `{s}`"))
 }
 
 fn parse_crc(s: &str) -> Result<u32, String> {
@@ -126,6 +159,14 @@ mod tests {
     }
 
     #[test]
+    fn connections_accept_auto_or_a_number() {
+        assert_eq!(parse_connections("AUTO"), Ok(Connections::Auto));
+        assert_eq!(parse_connections("12"), Ok(Connections::Fixed(12)));
+        assert!(parse_connections("0").is_err());
+        assert!(parse_connections("x").is_err());
+    }
+
+    #[test]
     fn get_arguments() {
         let c = Cli::try_parse_from([
             "zipstream",
@@ -157,7 +198,7 @@ mod tests {
         };
         assert_eq!(
             (a.connections, a.block_size, a.window),
-            (8, 4 << 20, 128 << 20)
+            (Connections::Auto, 4 << 20, 128 << 20)
         );
         assert!(!a.restart && !a.verify && !a.durable && !a.no_space_check);
         assert!(Cli::try_parse_from(["zipstream", "extract", "only-one-arg"]).is_err());

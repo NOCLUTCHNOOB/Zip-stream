@@ -15,3 +15,5 @@ futures.workspace = true
 [dev-dependencies]
 zs-testkit.workspace = true
 async-trait.workspace = true
+zs-net.workspace = true
+reqwest.workspace = true

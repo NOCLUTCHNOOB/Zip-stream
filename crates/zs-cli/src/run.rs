@@ -13,7 +13,7 @@ use zs_net::{probe_with, ClientOptions, ProbeOutcome};
 use zs_sink::SinkOptions;
 use zs_zip::{extract_zip, plan_zip, ExtractOptions, JournalOptions};
 
-use crate::cli::{ExtractArgs, GetArgs, ProbeArgs};
+use crate::cli::{Connections, ExtractArgs, GetArgs, ProbeArgs, AUTO_MAX};
 use crate::progress::CliProgress;
 
 /// Removes credentials, query strings and fragments from every URL inside `text`.
@@ -177,7 +177,7 @@ pub async fn probe(args: ProbeArgs, cancel: CancellationToken) -> Result<()> {
 
 pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()> {
     let mut cfg = Config {
-        connections: args.connections,
+        connections: args.connections.fixed_or(8),
         block_size: args.block_size,
         window_bytes: args.window,
         ..Config::default()
@@ -194,6 +194,12 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
             *container
         }
     };
+    // Adaptive connections drive the streamed (Mode B) reader; ranged zip keeps a fixed count.
+    let ranged_zip = matches!(outcome, ProbeOutcome::Ranged { .. }) && container == Container::Zip;
+    if args.connections == Connections::Auto && !ranged_zip {
+        cfg.connections = AUTO_MAX;
+        cfg.adaptive_connections = true;
+    }
     let progress = CliProgress::new(std::io::stderr().is_terminal());
     let sink: Arc<dyn ProgressSink> = progress.clone();
     let opts = ExtractOptions {
@@ -255,7 +261,7 @@ fn default_out_name(url: &reqwest::Url) -> String {
 
 pub async fn get(args: GetArgs, cancel: CancellationToken) -> Result<()> {
     let cfg = Config {
-        connections: args.connections,
+        connections: args.connections.fixed_or(8),
         block_size: args.block_size,
         ..Config::default()
     };

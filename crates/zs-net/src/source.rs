@@ -26,6 +26,8 @@ pub struct HttpSource {
     policy: RetryPolicy,
     /// Last `Retry-After` seen, in milliseconds (0 = none).
     retry_after_ms: Arc<AtomicU64>,
+    throttle_events: AtomicU64,
+    received: AtomicU64,
 }
 
 impl HttpSource {
@@ -44,12 +46,25 @@ impl HttpSource {
             cancel,
             policy: RetryPolicy::default(),
             retry_after_ms: Arc::new(AtomicU64::new(0)),
+            throttle_events: AtomicU64::new(0),
+            received: AtomicU64::new(0),
         }
     }
 
     pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    fn note_throttle(&self, e: &Error) {
+        let slow = match e {
+            Error::HttpStatus(c) => matches!(c, 429 | 503),
+            Error::Network(m) => m.contains("timeout") || m.contains("stalled"),
+            _ => false,
+        };
+        if slow {
+            self.throttle_events.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn hint(&self) -> Option<Duration> {
@@ -106,6 +121,8 @@ impl HttpSource {
                 Ok(None) => break,
                 Ok(Some(Err(e))) => return Err(map_reqwest(e)),
                 Ok(Some(Ok(chunk))) => {
+                    self.received
+                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     if buf.len() as u64 + chunk.len() as u64 > expected_len {
                         return Err(Error::Network("body longer than requested range".into()));
                     }
@@ -169,7 +186,13 @@ impl HttpSource {
             &self.policy,
             &self.cancel,
             &|| self.hint(),
-            || self.fetch_once(&header_value, expected),
+            || async {
+                let r = self.fetch_once(&header_value, expected).await;
+                if let Err(e) = &r {
+                    self.note_throttle(e);
+                }
+                r
+            },
         )
         .await
     }
@@ -198,6 +221,14 @@ impl RangeSource for HttpSource {
         // (seen on GitHub release assets) answer `bytes=-N` with 501.
         let range = ByteRange::new(total - n, total);
         self.fetch(range_header(range), range).await
+    }
+
+    fn throttle_events(&self) -> u64 {
+        self.throttle_events.load(Ordering::SeqCst)
+    }
+
+    fn bytes_received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
     }
 
     async fn open_full_stream(&self) -> Result<ByteStream> {

@@ -39,6 +39,8 @@ pub struct Behavior {
     pub change_etag_after_requests: Option<u32>,
     /// Requests whose start offset is at or above the value get this extra delay.
     pub slow_range_start: Option<(u64, Duration)>,
+    /// Body bytes per second shared by every connection to this file (one shared pipe).
+    pub global_bps: Option<u64>,
 }
 
 impl Default for Behavior {
@@ -52,6 +54,7 @@ impl Default for Behavior {
             drop_after_bytes: None,
             change_etag_after_requests: None,
             slow_range_start: None,
+            global_bps: None,
         }
     }
 }
@@ -71,6 +74,8 @@ struct FileEntry {
     behavior: Behavior,
     requests: AtomicU32,
     dropped: AtomicBool,
+    /// When the shared pipe is next free (for `global_bps`).
+    pipe: Arc<Mutex<Instant>>,
 }
 
 #[derive(Default)]
@@ -113,6 +118,7 @@ impl TestServer {
             behavior,
             requests: AtomicU32::new(0),
             dropped: AtomicBool::new(false),
+            pipe: Arc::new(Mutex::new(Instant::now())),
         });
         self.inner
             .files
@@ -312,6 +318,7 @@ async fn handle(
         end: range.end,
         sent: 0,
         throttle_bps: b.throttle_bps,
+        global: b.global_bps.map(|bps| (bps, entry.pipe.clone())),
         drop_at,
         inner: inner.clone(),
     };
@@ -325,6 +332,7 @@ struct BodyState {
     end: u64,
     sent: u64,
     throttle_bps: Option<u64>,
+    global: Option<(u64, Arc<Mutex<Instant>>)>,
     drop_at: Option<u64>,
     inner: Arc<Inner>,
 }
@@ -345,6 +353,15 @@ async fn next_chunk(mut st: BodyState) -> Option<(Result<Bytes, io::Error>, Body
     }
     if let Some(bps) = st.throttle_bps.filter(|b| *b > 0) {
         tokio::time::sleep(Duration::from_secs_f64(n as f64 / bps as f64)).await;
+    }
+    if let Some((bps, pipe)) = st.global.as_ref().filter(|(b, _)| *b > 0) {
+        let until = {
+            let mut next = pipe.lock().unwrap_or_else(|e| e.into_inner());
+            let start = (*next).max(Instant::now());
+            *next = start + Duration::from_secs_f64(n as f64 / *bps as f64);
+            *next
+        };
+        tokio::time::sleep_until(until.into()).await;
     }
     let chunk = Bytes::copy_from_slice(&st.data[st.pos as usize..(st.pos + n) as usize]);
     st.pos += n;

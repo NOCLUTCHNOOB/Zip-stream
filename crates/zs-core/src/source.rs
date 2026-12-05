@@ -23,4 +23,14 @@ pub trait RangeSource: Send + Sync {
     async fn read_suffix(&self, n: u64) -> Result<bytes::Bytes>;
     /// One sequential GET of the whole object. Used by the no-range fallback.
     async fn open_full_stream(&self) -> Result<ByteStream>;
+    /// Cumulative number of throttling signals (429/503 answers and timeouts) seen so far,
+    /// including ones that were retried. Feeds the adaptive connection controller.
+    fn throttle_events(&self) -> u64 {
+        0
+    }
+    /// Cumulative body bytes received so far, counted per chunk (0 if the source does not
+    /// track it). Gives the adaptive controller a smooth throughput signal.
+    fn bytes_received(&self) -> u64 {
+        0
+    }
 }
