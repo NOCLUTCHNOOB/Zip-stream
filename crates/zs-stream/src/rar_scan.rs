@@ -6,13 +6,18 @@
 //! it flows by (data areas are only counted, never buffered) and records, per file header,
 //! its name, its redirection type and whether it is encrypted.
 //!
-//! It never decides anything about the archive's contents; it only annotates. A stream that
-//! is not RAR5, or a header that does not parse, silently stops the scan.
+//! It also notes whether the end-of-archive block went by, which is what tells a complete
+//! archive from one cut off between two entries (libarchive reports that as an empty tail).
+//! RAR4 headers are walked too, for that and for the encryption flags.
+//!
+//! It never decides anything about the archive's contents; it only annotates. A stream whose
+//! headers do not parse silently stops the scan (`lost`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 const SIG5: &[u8] = b"Rar!\x1a\x07\x01\x00";
+const SIG4: &[u8] = b"Rar!\x1a\x07\x00";
 /// Headers larger than this are not walked (libarchive has its own limit).
 const MAX_HEADER: u64 = 2 * 1024 * 1024;
 /// Headers noted but not yet taken by the consumer; libarchive reads only a little ahead,
@@ -32,6 +37,10 @@ pub struct Shared {
     pub pending: VecDeque<HeaderInfo>,
     /// An encrypted file or encrypted headers were seen.
     pub encrypted: bool,
+    /// The end-of-archive block was seen.
+    pub ended: bool,
+    /// The scan could not follow the headers (it says nothing about completeness then).
+    pub lost: bool,
 }
 
 pub type SharedScan = Arc<Mutex<Shared>>;
@@ -52,6 +61,13 @@ impl Shared {
     }
 }
 
+enum Next {
+    /// The size of the data area after the header (0 for none).
+    Data(u64),
+    End,
+    Lost,
+}
+
 fn normalize(n: &str) -> String {
     n.replace('\\', "/").trim_end_matches('/').to_string()
 }
@@ -59,8 +75,19 @@ fn normalize(n: &str) -> String {
 enum State {
     Sig,
     Start,
-    Body { total: usize },
-    Skip(u64),
+    Body {
+        total: usize,
+    },
+    /// Skipping a data area; `v4` says which header format follows it.
+    Skip {
+        left: u64,
+        v4: bool,
+    },
+    /// RAR4 block: collecting the 7-byte prefix, then the rest of the header.
+    Start4,
+    Body4 {
+        total: usize,
+    },
     Done,
 }
 
@@ -97,26 +124,66 @@ impl Scan {
         while !data.is_empty() {
             match self.state {
                 State::Done => return,
-                State::Skip(left) => {
+                State::Skip { left, v4 } => {
                     let n = left.min(data.len() as u64);
                     data = &data[n as usize..];
-                    self.state = if left == n {
-                        State::Start
+                    self.state = if left > n {
+                        State::Skip { left: left - n, v4 }
+                    } else if v4 {
+                        State::Start4
                     } else {
-                        State::Skip(left - n)
+                        State::Start
                     };
                 }
                 State::Sig => {
-                    let take = (SIG5.len() - self.buf.len()).min(data.len());
+                    // `Rar!\x1a\x07` then 0x00 (RAR4) or 0x01 0x00 (RAR5): decide after the
+                    // 7th byte, never taking a byte that may belong to the first header.
+                    let want = if self.buf.len() < 7 { 7 } else { SIG5.len() };
+                    let take = (want - self.buf.len()).min(data.len());
                     self.buf.extend_from_slice(&data[..take]);
                     data = &data[take..];
-                    if self.buf.len() == SIG5.len() {
-                        self.state = if self.buf == SIG5 {
-                            State::Start
+                    if self.buf.len() == 7 {
+                        if self.buf == SIG4 {
+                            self.state = State::Start4;
+                            self.buf.clear();
+                        } else if !self.buf.starts_with(&SIG5[..7]) {
+                            self.stop();
+                        }
+                    } else if self.buf.len() == SIG5.len() {
+                        if self.buf == SIG5 {
+                            self.state = State::Start;
+                            self.buf.clear();
                         } else {
-                            State::Done
-                        };
-                        self.buf.clear();
+                            self.stop();
+                        }
+                    }
+                }
+                State::Start4 => {
+                    let take = (7 - self.buf.len()).min(data.len());
+                    self.buf.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                    if self.buf.len() == 7 {
+                        let size = usize::from(u16::from_le_bytes([self.buf[5], self.buf[6]]));
+                        if size < 7 {
+                            self.stop();
+                        } else if size == 7 {
+                            // No more header bytes: handle the block now (nothing may follow).
+                            let header = std::mem::take(&mut self.buf);
+                            let next = self.parse4(&header);
+                            self.advance(next, true);
+                        } else {
+                            self.state = State::Body4 { total: size };
+                        }
+                    }
+                }
+                State::Body4 { total } => {
+                    let take = (total - self.buf.len()).min(data.len());
+                    self.buf.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                    if self.buf.len() == total {
+                        let header = std::mem::take(&mut self.buf);
+                        let next = self.parse4(&header);
+                        self.advance(next, true);
                     }
                 }
                 State::Start => {
@@ -145,24 +212,70 @@ impl Scan {
                         let header = std::mem::take(&mut self.buf);
                         let mut at = 4;
                         let _ = vint(&header, &mut at);
-                        match self.parse(&header[at..]) {
-                            Some(0) => self.state = State::Start,
-                            Some(n) => self.state = State::Skip(n),
-                            None => self.stop(),
-                        }
+                        let next = self.parse(&header[at..]);
+                        self.advance(next, false);
                     }
                 }
             }
         }
     }
 
+    /// The scan cannot follow the headers any more.
     fn stop(&mut self) {
+        self.lock().lost = true;
         self.state = State::Done;
         self.buf.clear();
     }
 
+    fn advance(&mut self, next: Next, v4: bool) {
+        match next {
+            Next::Data(0) => self.state = if v4 { State::Start4 } else { State::Start },
+            Next::Data(left) => self.state = State::Skip { left, v4 },
+            Next::End => {
+                self.lock().ended = true;
+                self.state = State::Done;
+            }
+            Next::Lost => self.stop(),
+        }
+    }
+
+    /// One RAR4 block header (`h` includes the 7-byte prefix). Returns what follows it.
+    fn parse4(&mut self, h: &[u8]) -> Next {
+        let kind = h[2];
+        let flags = u16::from_le_bytes([h[3], h[4]]);
+        match kind {
+            // Main header; 0x0080 = the headers after it are encrypted.
+            0x73 if flags & 0x0080 != 0 => {
+                self.lock().encrypted = true;
+                return Next::Lost;
+            }
+            0x7b => return Next::End,
+            // File header; 0x0004 = password.
+            0x74 if flags & 0x0004 != 0 => self.lock().encrypted = true,
+            _ => {}
+        }
+        if flags & 0x8000 == 0 {
+            return Next::Data(0);
+        }
+        let Some(low) = h.get(7..11) else {
+            return Next::Lost;
+        };
+        let mut add = u64::from(u32::from_le_bytes([low[0], low[1], low[2], low[3]]));
+        if kind == 0x74 && flags & 0x0100 != 0 {
+            let Some(high) = h.get(32..36) else {
+                return Next::Lost;
+            };
+            add |= u64::from(u32::from_le_bytes([high[0], high[1], high[2], high[3]])) << 32;
+        }
+        Next::Data(add)
+    }
+
     /// Parses one header body; returns the size of the data area that follows it.
-    fn parse(&mut self, body: &[u8]) -> Option<u64> {
+    fn parse(&mut self, body: &[u8]) -> Next {
+        self.parse_inner(body).unwrap_or(Next::Lost)
+    }
+
+    fn parse_inner(&mut self, body: &[u8]) -> Option<Next> {
         let mut at = 0;
         let kind = vint(body, &mut at)?;
         let flags = vint(body, &mut at)?;
@@ -180,10 +293,10 @@ impl Scan {
             // Archive encryption header: everything after it is encrypted.
             4 => {
                 self.lock().encrypted = true;
-                None
+                Some(Next::Lost)
             }
             // End of archive.
-            5 => None,
+            5 => Some(Next::End),
             2 => {
                 let info = file_header(body, at, extra)?;
                 let mut shared = self.lock();
@@ -194,9 +307,9 @@ impl Scan {
                     shared.pending.push_back(info.0);
                 }
                 drop(shared);
-                Some(data)
+                Some(Next::Data(data))
             }
-            _ => Some(data),
+            _ => Some(Next::Data(data)),
         }
     }
 
@@ -316,6 +429,8 @@ mod tests {
         Shared {
             pending: std::mem::take(&mut g.pending),
             encrypted: g.encrypted,
+            ended: g.ended,
+            lost: g.lost,
         }
     }
 
@@ -379,6 +494,51 @@ mod tests {
         a.extend_from_slice(&[0xff; 40]);
         let s = scan(&a, 3);
         assert!(s.pending.is_empty() && !s.encrypted);
+    }
+
+    #[test]
+    fn the_end_block_tells_a_whole_archive_from_a_cut_one() {
+        let a = archive();
+        let whole = scan(&a, 9);
+        assert!(whole.ended && !whole.lost);
+        for cut in [10, 30, a.len() / 2, a.len() - 4] {
+            let s = scan(&a[..cut], 9);
+            assert!(!s.ended, "cut at {cut}");
+        }
+    }
+
+    fn block4(kind: u8, flags: u16, add: Option<u32>, body: &[u8]) -> Vec<u8> {
+        let flags = if add.is_some() { flags | 0x8000 } else { flags };
+        let size = 7 + if add.is_some() { 4 } else { 0 } + body.len();
+        let mut out = vec![0, 0, kind];
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&(size as u16).to_le_bytes());
+        if let Some(a) = add {
+            out.extend_from_slice(&a.to_le_bytes());
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn rar4_blocks_are_walked_for_the_end_and_for_encryption() {
+        let mut a = SIG4.to_vec();
+        a.extend(block4(0x73, 0, None, &[0; 6]));
+        a.extend(block4(0x74, 0, Some(5), &[0; 21]));
+        a.extend_from_slice(b"hello");
+        a.extend(block4(0x7b, 0, None, &[]));
+        let s = scan(&a, 4);
+        assert!(s.ended && !s.encrypted && !s.lost);
+        assert!(!scan(&a[..a.len() - 3], 4).ended);
+
+        let mut e = SIG4.to_vec();
+        e.extend(block4(0x73, 0, None, &[0; 6]));
+        e.extend(block4(0x74, 0x0004, Some(0), &[0; 21]));
+        assert!(scan(&e, 8).encrypted);
+        let mut h = SIG4.to_vec();
+        h.extend(block4(0x73, 0x0080, None, &[0; 6]));
+        let s = scan(&h, 8);
+        assert!(s.encrypted && s.lost);
     }
 
     #[test]

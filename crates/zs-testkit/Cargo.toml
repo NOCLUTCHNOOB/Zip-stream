@@ -12,6 +12,7 @@ bytes.workspace = true
 futures.workspace = true
 tokio.workspace = true
 flate2.workspace = true
+crc32fast.workspace = true
 tar.workspace = true
 liblzma = { workspace = true, features = ["parallel"] }
 zstd.workspace = true

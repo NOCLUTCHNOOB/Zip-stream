@@ -323,6 +323,9 @@ pub fn extract_rar_blocking<R: Read>(reader: R, ctx: &mut RarCtx<'_>) -> Result<
     let shared: SharedScan = Arc::default();
     let mut shim = RewindHead::new(reader).with_tap(Scan::new(shared.clone()));
     let head = shim.peek(PEEK).map_err(io_to_error)?;
+    if !(head.starts_with(b"Rar!\x1a\x07\x00") || head.starts_with(b"Rar!\x1a\x07\x01\x00")) {
+        return Err(Error::Corrupt("RAR: missing RAR signature".into()));
+    }
     if is_volume(&head) {
         return Err(Error::Unsupported(
             "multi-volume RAR archives are not supported".into(),
@@ -334,11 +337,18 @@ pub fn extract_rar_blocking<R: Read>(reader: R, ctx: &mut RarCtx<'_>) -> Result<
         .map_err(map_archive_error)
         .and_then(|iter| run_entries(iter, ctx, &shared));
     // libarchive's text for an encrypted entry is not always recognisable; the header scan is.
-    let encrypted = shared.lock().map(|s| s.encrypted).unwrap_or(false);
+    let (encrypted, truncated) = shared
+        .lock()
+        .map(|s| (s.encrypted, !s.ended && !s.lost))
+        .unwrap_or((false, false));
     match result {
         Err(Error::Corrupt(_) | Error::Unsupported(_)) if encrypted => {
             Err(Error::Unsupported("encrypted".into()))
         }
+        // libarchive reports an archive cut between two entries as an empty tail.
+        Ok(_) if truncated => Err(Error::Corrupt(
+            "RAR: the archive ends before its end-of-archive block (truncated)".into(),
+        )),
         other => other,
     }
 }

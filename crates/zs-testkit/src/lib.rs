@@ -4,6 +4,7 @@
 pub mod fixtures;
 pub mod mem_source;
 pub mod range_parse;
+pub mod rar;
 pub mod server;
 pub mod sevenz;
 pub mod synthetic;
