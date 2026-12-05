@@ -6,6 +6,7 @@
 
 pub mod adapters;
 pub mod driver;
+pub mod controller;
 pub mod gate;
 pub mod ordered_map;
 pub mod window;
