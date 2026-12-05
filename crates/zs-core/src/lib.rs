@@ -12,4 +12,4 @@ pub use error::{Error, Result};
 pub use progress::{NoProgress, ProgressEvent, ProgressSink};
 pub use range::ByteRange;
 pub use sniff::{sniff, Container};
-pub use source::{ByteStream, RangeSource, SourceIdentity};
+pub use source::{ByteStream, RangeCtl, RangeSource, SourceIdentity};

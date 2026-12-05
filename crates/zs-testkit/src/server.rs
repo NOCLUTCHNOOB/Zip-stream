@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
@@ -41,6 +41,9 @@ pub struct Behavior {
     pub slow_range_start: Option<(u64, Duration)>,
     /// Body bytes per second shared by every connection to this file (one shared pipe).
     pub global_bps: Option<u64>,
+    /// The first `count` distinct TCP connections (identified by peer port) to this file are
+    /// throttled to `bps` bytes per second; later connections are not.
+    pub slow_connections: Option<(usize, u64)>,
 }
 
 impl Default for Behavior {
@@ -55,6 +58,7 @@ impl Default for Behavior {
             change_etag_after_requests: None,
             slow_range_start: None,
             global_bps: None,
+            slow_connections: None,
         }
     }
 }
@@ -76,6 +80,8 @@ struct FileEntry {
     dropped: AtomicBool,
     /// When the shared pipe is next free (for `global_bps`).
     pipe: Arc<Mutex<Instant>>,
+    /// Peer ports in order of first appearance (for `slow_connections`).
+    conns: Mutex<Vec<u16>>,
 }
 
 #[derive(Default)]
@@ -102,7 +108,11 @@ impl TestServer {
             .expect("testkit: bind 127.0.0.1:0");
         let addr = listener.local_addr().expect("testkit: local_addr");
         let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         TestServer {
             addr,
@@ -119,6 +129,7 @@ impl TestServer {
             requests: AtomicU32::new(0),
             dropped: AtomicBool::new(false),
             pipe: Arc::new(Mutex::new(Instant::now())),
+            conns: Mutex::new(Vec::new()),
         });
         self.inner
             .files
@@ -190,6 +201,7 @@ fn status_only(code: StatusCode) -> Response {
 
 async fn handle(
     State(inner): State<Arc<Inner>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -317,13 +329,27 @@ async fn handle(
         pos: range.start,
         end: range.end,
         sent: 0,
-        throttle_bps: b.throttle_bps,
+        throttle_bps: slow_for(&entry, peer.port()).or(b.throttle_bps),
         global: b.global_bps.map(|bps| (bps, entry.pipe.clone())),
         drop_at,
         inner: inner.clone(),
     };
     *resp.body_mut() = Body::from_stream(futures::stream::unfold(state, next_chunk));
     resp
+}
+
+/// `Some(bps)` while `port` is one of the first N connections of a `slow_connections` file.
+fn slow_for(entry: &FileEntry, port: u16) -> Option<u64> {
+    let (count, bps) = entry.behavior.slow_connections?;
+    let mut seen = entry.conns.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = match seen.iter().position(|p| *p == port) {
+        Some(i) => i,
+        None => {
+            seen.push(port);
+            seen.len() - 1
+        }
+    };
+    (idx < count).then_some(bps)
 }
 
 struct BodyState {

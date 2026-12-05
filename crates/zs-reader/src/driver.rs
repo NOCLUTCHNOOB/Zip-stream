@@ -8,10 +8,11 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use zs_core::{ByteRange, Config, Error, RangeSource, Result};
+use zs_core::{ByteRange, Config, Error, RangeCtl, RangeSource, Result};
 
 use crate::controller::{Controller, Sample};
 use crate::gate::ConnectionGate;
+use crate::steal::{pick_hedge, pick_steal};
 use crate::window::{Next, Window};
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,8 @@ pub struct ReaderParams {
     pub hedge_after: Duration,
     /// `Some`: `workers` is the maximum and a controller picks how many are active.
     pub adaptive: Option<AdaptiveParams>,
+    /// Let idle workers take the tail of a slow block (needs a source with `read_range_ctl`).
+    pub steal: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +46,7 @@ impl ReaderParams {
             window_blocks: ((cfg.window_bytes / cfg.block_size.max(1)) as usize).max(2),
             workers: cfg.connections,
             hedge_after: Duration::from_secs(3),
+            steal: true,
             adaptive: cfg.adaptive_connections.then(|| AdaptiveParams {
                 start: cfg.connections.min(4),
                 interval: Duration::from_secs(2),
@@ -57,6 +61,8 @@ pub struct ReaderStats {
     pub peak_buffered_bytes: u64,
     /// Duplicate fetches started for a stalled head block.
     pub hedges: u64,
+    /// Tails taken from slow blocks (sub-block steals).
+    pub steals: u64,
     pub blocks_fetched: u64,
     /// Workers currently allowed to fetch.
     pub active_workers: usize,
@@ -72,6 +78,10 @@ struct Shared {
     ready: Notify,
     cancel: CancellationToken,
     hedges: AtomicU64,
+    steals: AtomicU64,
+    steal: bool,
+    /// Average fetch rate in bytes/s (0 = no sample yet).
+    avg_rate: AtomicU64,
     fetched: AtomicU64,
     /// Workers with an index below this value may fetch.
     active: AtomicUsize,
@@ -90,6 +100,17 @@ impl Shared {
     fn endgame_min_age(&self) -> Duration {
         let avg = Duration::from_micros(self.avg_fetch_us.load(Ordering::Relaxed));
         (avg * 2).max(self.endgame_floor)
+    }
+
+    fn note_rate(&self, bytes: u64, took: Duration) {
+        let rate = (bytes as f64 / took.as_secs_f64().max(1e-4)) as u64;
+        let old = self.avg_rate.load(Ordering::Relaxed);
+        let new = if old == 0 {
+            rate.max(1)
+        } else {
+            (old * 3 + rate) / 4
+        };
+        self.avg_rate.store(new, Ordering::Relaxed);
     }
 
     fn note_fetch(&self, took: Duration) {
@@ -130,6 +151,9 @@ impl OrderedRangeReader {
             ready: Notify::new(),
             cancel: cancel.child_token(),
             hedges: AtomicU64::new(0),
+            steals: AtomicU64::new(0),
+            steal: p.steal,
+            avg_rate: AtomicU64::new(0),
             fetched: AtomicU64::new(0),
             active: AtomicUsize::new(0),
             peak_active: AtomicUsize::new(0),
@@ -213,6 +237,7 @@ impl StatsHandle {
         ReaderStats {
             peak_buffered_bytes: self.shared.lock().peak_claimed_bytes(),
             hedges: self.shared.hedges.load(Ordering::SeqCst),
+            steals: self.shared.steals.load(Ordering::SeqCst),
             blocks_fetched: self.shared.fetched.load(Ordering::SeqCst),
             active_workers: self.shared.active.load(Ordering::SeqCst),
             peak_active_workers: self.shared.peak_active.load(Ordering::SeqCst),
@@ -263,6 +288,15 @@ async fn control(shared: Arc<Shared>, src: Arc<dyn RangeSource>, a: AdaptivePara
     }
 }
 
+enum Claim {
+    /// The first fetch of a block, with the handle a steal may use to cut it short.
+    Original(usize, ByteRange, Option<Arc<RangeCtl>>),
+    /// A duplicate of a whole block.
+    Hedge(usize, ByteRange),
+    /// The tail of a block whose victim was cut short.
+    Steal(usize, ByteRange),
+}
+
 async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: ConnectionGate, idx: usize) {
     loop {
         let notified = shared.work.notified();
@@ -287,23 +321,41 @@ async fn worker(shared: Arc<Shared>, src: Arc<dyn RangeSource>, gate: Connection
             }
             let now = Instant::now();
             match w.claim_next(now) {
-                Some(idx) => Some((idx, w.block_range(idx), false)),
+                Some(idx) => Some(Claim::Original(idx, w.block_range(idx), w.ctl_of(idx))),
                 None if w.is_done() => return,
-                // Nothing left to claim: help finish the slowest in-flight block.
+                // Nothing left to claim: help with the slowest in-flight block, first by
+                // taking the tail of a slow one, else by duplicating a straggler.
                 None if w.exhausted() => {
                     endgame = true;
-                    w.claim_endgame(now, shared.endgame_min_age())
-                        .map(|idx| (idx, w.block_range(idx), true))
+                    let rate = shared.avg_rate.load(Ordering::Relaxed) as f64;
+                    let cands = if shared.steal {
+                        w.steal_candidates(now)
+                    } else {
+                        Vec::new()
+                    };
+                    let plan = pick_steal(&cands, rate);
+                    match plan.and_then(|p| w.apply_steal(p).map(|tail| (p.block, tail))) {
+                        Some((idx, tail)) => Some(Claim::Steal(idx, tail)),
+                        None => pick_hedge(&cands, rate)
+                            .filter(|idx| w.hedge_block(*idx))
+                            .or_else(|| w.claim_endgame(now, shared.endgame_min_age()))
+                            .map(|idx| Claim::Hedge(idx, w.block_range(idx))),
+                    }
                 }
                 None => None,
             }
         };
         match claim {
-            Some((idx, range, duplicate)) => {
-                if duplicate {
-                    shared.hedges.fetch_add(1, Ordering::SeqCst);
-                }
-                fetch_block(&shared, &src, &gate, idx, range).await;
+            Some(Claim::Original(idx, range, ctl)) => {
+                fetch_block(&shared, &src, &gate, idx, range, ctl).await;
+            }
+            Some(Claim::Hedge(idx, range)) => {
+                shared.hedges.fetch_add(1, Ordering::SeqCst);
+                fetch_block(&shared, &src, &gate, idx, range, None).await;
+            }
+            Some(Claim::Steal(idx, tail)) => {
+                shared.steals.fetch_add(1, Ordering::SeqCst);
+                fetch_tail(&shared, &src, &gate, idx, tail).await;
             }
             None => {
                 // In the end-game, eligibility depends on time, so poll.
@@ -347,7 +399,7 @@ async fn hedger(
         };
         if let Some((idx, range)) = claim {
             shared.hedges.fetch_add(1, Ordering::SeqCst);
-            fetch_block(&shared, &src, &gate, idx, range).await;
+            fetch_block(&shared, &src, &gate, idx, range, None).await;
         }
     }
 }
@@ -355,6 +407,80 @@ async fn hedger(
 /// Fetches one block and reports the result to the window. The gate permit is taken only
 /// after the block was claimed, so a worker never holds a permit while waiting for space.
 async fn fetch_block(
+    shared: &Shared,
+    src: &Arc<dyn RangeSource>,
+    gate: &ConnectionGate,
+    idx: usize,
+    range: ByteRange,
+    ctl: Option<Arc<RangeCtl>>,
+) {
+    let permit = tokio::select! {
+        _ = shared.cancel.cancelled() => return,
+        p = gate.acquire() => match p {
+            Ok(p) => p,
+            Err(_) => return,
+        },
+    };
+    let started = Instant::now();
+    let result = tokio::select! {
+        _ = shared.cancel.cancelled() => return,
+        r = async {
+            match &ctl {
+                Some(c) => src.read_range_ctl(range, c.clone()).await,
+                None => src.read_range(range).await,
+            }
+        } => r,
+    };
+    drop(permit);
+    // A cut-short fetch only has to reach its limit; the window trims it to the split point.
+    let need = ctl
+        .as_ref()
+        .map_or(range.len(), |c| c.limit().min(range.len()));
+    let result = result.and_then(|b| {
+        let ok = if ctl.is_some() {
+            b.len() as u64 >= need
+        } else {
+            b.len() as u64 == range.len()
+        };
+        if ok {
+            Ok(b)
+        } else {
+            Err(Error::Network(format!(
+                "short read: got {} of {} bytes",
+                b.len(),
+                range.len()
+            )))
+        }
+    });
+    match result {
+        Ok(bytes) => {
+            shared.fetched.fetch_add(1, Ordering::SeqCst);
+            shared.note_fetch(started.elapsed());
+            shared.note_rate(bytes.len() as u64, started.elapsed());
+            shared
+                .completed_bytes
+                .fetch_add(range.len(), Ordering::Relaxed);
+            let accepted = shared.lock().complete(idx, bytes);
+            if accepted {
+                shared.ready.notify_one();
+            }
+        }
+        Err(e) => {
+            let mut w = shared.lock();
+            if w.release_copy(idx) {
+                return; // another copy of this block is still running
+            }
+            // In-flight blocks below this one keep running so they can still be delivered.
+            w.fail(idx, e);
+            drop(w);
+            shared.ready.notify_one();
+            shared.work.notify_waiters();
+        }
+    }
+}
+
+/// Fetches the stolen tail of a split block and hands it to the window.
+async fn fetch_tail(
     shared: &Shared,
     src: &Arc<dyn RangeSource>,
     gate: &ConnectionGate,
@@ -387,24 +513,14 @@ async fn fetch_block(
     });
     match result {
         Ok(bytes) => {
-            shared.fetched.fetch_add(1, Ordering::SeqCst);
-            shared.note_fetch(started.elapsed());
-            shared
-                .completed_bytes
-                .fetch_add(range.len(), Ordering::Relaxed);
-            let accepted = shared.lock().complete(idx, bytes);
-            if accepted {
+            shared.note_rate(bytes.len() as u64, started.elapsed());
+            if shared.lock().complete_second(idx, bytes) {
                 shared.ready.notify_one();
             }
         }
         Err(e) => {
-            let mut w = shared.lock();
-            if w.release_copy(idx) {
-                return; // another copy of this block is still running
-            }
-            // In-flight blocks below this one keep running so they can still be delivered.
-            w.fail(idx, e);
-            drop(w);
+            // The block cannot be finished by its victim alone; a hedge copy may still win.
+            shared.lock().fail_part(idx, e);
             shared.ready.notify_one();
             shared.work.notify_waiters();
         }
@@ -439,6 +555,7 @@ mod tests {
             workers,
             hedge_after: Duration::from_secs(60),
             adaptive: None,
+            steal: true,
         }
     }
 

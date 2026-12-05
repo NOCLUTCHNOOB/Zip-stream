@@ -218,6 +218,14 @@ impl RangeSource for CountingSource {
         self.requests.fetch_add(1, Ordering::SeqCst);
         self.inner.read_suffix(n).await
     }
+    async fn read_range_ctl(
+        &self,
+        range: ByteRange,
+        ctl: Arc<zs_core::RangeCtl>,
+    ) -> Result<::bytes::Bytes> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_range_ctl(range, ctl).await
+    }
     async fn open_full_stream(&self) -> Result<ByteStream> {
         self.inner.open_full_stream().await
     }
@@ -349,6 +357,7 @@ pub async fn extract_zip(
             workers: opts.cfg.connections.min(blocks).max(1),
             hedge_after: Duration::from_secs(3),
             adaptive: None,
+            steal: false,
         };
         let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
         let root = prepared.root.clone();

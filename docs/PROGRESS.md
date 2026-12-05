@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 13 (see the plan). Open: CI never ran; Windows/macOS untested (positional.rs has an untested Windows branch); BENCH numbers are loopback only.
+Part 14 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH numbers are loopback only; Mode A (zip units) and Mode C (`get`) do not adapt connections yet.
 
 ## Part log
 
@@ -68,3 +68,9 @@ Part 13 (see the plan). Open: CI never ran; Windows/macOS untested (positional.r
 - Done: `zs-raw` (positional writes, `BlockBitmap`, `.zsj` sidecar with CRC32, `download_raw` with pull-based block workers, resume, ETag/size check, `--partial-suffix`, CRC32 via `Hasher::combine`, `download_sequential` for servers without ranges); CLI `get` and an `extract` hint for plain files; 9 integration tests + 3 unit modules + 2 CLI e2e tests; two ignored perf tests.
 - Not done: the optional stretch (direct writes for large STORE zip entries in Mode A); a 1 GiB get from a real host.
 - Gotchas: block_size must be >= 64 KiB (Config::validate), so tests use 64 KiB blocks. Resumed blocks have no known CRC; with `--crc32` they are re-read from the file. The sidecar is only removed after verification, so a CRC mismatch keeps it. Sequential (no-range) downloads delete their file on failure because nothing marks it unfinished.
+
+### Part 13: Work-stealing and adaptive concurrency
+- Done: 13a `controller.rs` (pure AIMD) wired into the reader (parked workers, sampler task), `--connections auto|N` (auto = up to 16 for streamed archives; 8 elsewhere), `Behavior.global_bps`; 13b end-game hedging of any in-flight block (age floor max(50 ms, 2x average fetch)); 13c `steal.rs` (`pick_steal`, plus `pick_hedge` for projected-finish duplicates), split blocks in `window.rs`, `RangeCtl`/`read_range_ctl` (HttpSource stops reading at the limit), `Behavior.slow_connections`.
+- Exit gate: `cargo test -p zs-reader` passes (lib + steal tests repeated 20 times, 0 failures); slow-channel test passes (1.46x all-fast).
+- Adversarial review: victim past its limit: HttpSource stops after the chunk that reaches the limit and the window trims to the split point (property test over 200 schedules, overshoot included); overlap: parts are `[0,at)` and `[at,len)` by construction; steal after the first part finished: `apply_steal` refuses non-in-flight, hedged, already split or already-past-the-split victims; controller oscillation: frozen state plus a 5-sample (10 s) hold after throttling; HTTP/2: recorded in BENCH.
+- Gotchas: `RangeCtl.received` is reset on every retry attempt; a hedge copy that returns the whole block overrides split parts; thief failure fails the block unless another copy finishes it first; the controller samples `RangeSource::bytes_received` (per chunk) because per-block completion is too lumpy at 4 MiB blocks.

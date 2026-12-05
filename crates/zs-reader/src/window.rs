@@ -7,12 +7,31 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use zs_core::{ByteRange, Error};
+use std::sync::Arc;
+
+use bytes::{Bytes, BytesMut};
+use zs_core::{ByteRange, Error, RangeCtl};
+
+use crate::steal::{Candidate, StealPlan};
+
+/// A block cut in two by a steal: the victim keeps `[0, at)`, the thief fetched `[at, len)`.
+struct Split {
+    at: u64,
+    first: Option<Bytes>,
+    second: Option<Bytes>,
+}
+
+struct Flight {
+    since: Instant,
+    copies: u8,
+    /// Control handle of the original fetch of this block.
+    ctl: Arc<RangeCtl>,
+    split: Option<Split>,
+}
 
 enum Slot {
     Unclaimed,
-    InFlight { since: Instant, copies: u8 },
+    InFlight(Flight),
     Ready(Bytes),
 }
 
@@ -124,10 +143,12 @@ impl Window {
         }
         let pos = self.claimed_count;
         let idx = self.head + pos;
-        self.slots[pos] = Slot::InFlight {
+        self.slots[pos] = Slot::InFlight(Flight {
             since: now,
             copies: 1,
-        };
+            ctl: RangeCtl::new(),
+            split: None,
+        });
         self.claimed_count += 1;
         self.claimed_bytes += self.block_range(idx).len();
         self.peak_claimed = self.peak_claimed.max(self.claimed_bytes);
@@ -141,13 +162,150 @@ impl Window {
             return false;
         }
         let pos = idx - self.head;
-        match self.slots[pos] {
-            Slot::InFlight { .. } => {
-                self.slots[pos] = Slot::Ready(data);
+        let full_len = self.block_range(idx).len();
+        let Slot::InFlight(f) = &mut self.slots[pos] else {
+            return false;
+        };
+        let Some(split) = &mut f.split else {
+            self.slots[pos] = Slot::Ready(data);
+            return true;
+        };
+        if data.len() as u64 == full_len {
+            // The whole block arrived (a hedge copy, or the victim finished before the cut).
+            self.slots[pos] = Slot::Ready(data);
+            return true;
+        }
+        if (data.len() as u64) < split.at {
+            self.fail(
+                idx,
+                Error::Network("short read before the split point".into()),
+            );
+            return false;
+        }
+        split.first = Some(data.slice(..split.at as usize));
+        self.try_join(pos);
+        true
+    }
+
+    /// A stolen tail could not be fetched: the block fails unless it was finished meanwhile.
+    pub fn fail_part(&mut self, idx: usize, err: Error) {
+        if idx >= self.head && idx < self.head + self.claimed_count {
+            if let Slot::InFlight(_) = self.slots[idx - self.head] {
+                self.fail(idx, err);
+            }
+        }
+    }
+
+    /// Stores the stolen tail of a split block.
+    pub fn complete_second(&mut self, idx: usize, data: Bytes) -> bool {
+        if idx < self.head || idx >= self.head + self.claimed_count {
+            return false;
+        }
+        let pos = idx - self.head;
+        let Slot::InFlight(f) = &mut self.slots[pos] else {
+            return false; // the block was finished by another copy
+        };
+        let Some(split) = &mut f.split else {
+            return false;
+        };
+        split.second = Some(data);
+        self.try_join(pos);
+        true
+    }
+
+    /// Joins the parts of a split block once both are in.
+    fn try_join(&mut self, pos: usize) {
+        let Slot::InFlight(f) = &mut self.slots[pos] else {
+            return;
+        };
+        let Some(split) = &mut f.split else {
+            return;
+        };
+        if split.first.is_some() && split.second.is_some() {
+            let (a, b) = (split.first.take(), split.second.take());
+            let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+            let mut joined = BytesMut::with_capacity(a.len() + b.len());
+            joined.extend_from_slice(&a);
+            joined.extend_from_slice(&b);
+            self.slots[pos] = Slot::Ready(joined.freeze());
+        }
+    }
+
+    /// The control handle of the original fetch of block `idx`.
+    pub fn ctl_of(&self, idx: usize) -> Option<Arc<RangeCtl>> {
+        match self.slots.get(idx.checked_sub(self.head)?) {
+            Some(Slot::InFlight(f)) => Some(f.ctl.clone()),
+            _ => None,
+        }
+    }
+
+    /// Snapshot for `steal::pick_steal`. Only meaningful once every block was claimed.
+    pub fn steal_candidates(&self, now: Instant) -> Vec<Candidate> {
+        if self.failed || self.terminated || !self.exhausted() {
+            return Vec::new();
+        }
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, slot)| {
+                let Slot::InFlight(f) = slot else {
+                    return None;
+                };
+                let idx = self.head + pos;
+                let len = self.block_range(idx).len();
+                Some(Candidate {
+                    block: idx,
+                    len,
+                    received: f.ctl.received(),
+                    elapsed: now.saturating_duration_since(f.since),
+                    stealable: f.copies == 1 && f.split.is_none(),
+                    hedgeable: f.copies < 2,
+                    limit: f.ctl.limit().min(len),
+                })
+            })
+            .collect()
+    }
+
+    /// Registers a duplicate fetch of block `idx` (at most 2 copies).
+    pub fn hedge_block(&mut self, idx: usize) -> bool {
+        if self.failed || self.terminated || idx < self.head {
+            return false;
+        }
+        match self.slots.get_mut(idx - self.head) {
+            Some(Slot::InFlight(f)) if f.copies < 2 => {
+                f.copies += 1;
                 true
             }
             _ => false,
         }
+    }
+
+    /// Cuts the victim at `plan.split_at` and returns the tail for the thief to fetch.
+    /// Refuses if the victim already has more than that.
+    pub fn apply_steal(&mut self, plan: StealPlan) -> Option<ByteRange> {
+        if self.failed || self.terminated || plan.block < self.head {
+            return None;
+        }
+        let pos = plan.block - self.head;
+        let r = self.block_range(plan.block);
+        let Slot::InFlight(f) = self.slots.get_mut(pos)? else {
+            return None;
+        };
+        if f.copies != 1 || f.split.is_some() || plan.split_at >= r.len() {
+            return None;
+        }
+        if f.ctl.received() > plan.split_at {
+            return None;
+        }
+        f.ctl
+            .limit
+            .store(plan.split_at, std::sync::atomic::Ordering::SeqCst);
+        f.split = Some(Split {
+            at: plan.split_at,
+            first: None,
+            second: None,
+        });
+        Some(ByteRange::new(r.start + plan.split_at, r.end))
     }
 
     /// Records a failed copy. Returns true if another copy of the block is still running
@@ -158,8 +316,8 @@ impl Window {
         }
         let pos = idx - self.head;
         match &mut self.slots[pos] {
-            Slot::InFlight { copies, .. } if *copies > 1 => {
-                *copies -= 1;
+            Slot::InFlight(f) if f.copies > 1 => {
+                f.copies -= 1;
                 true
             }
             Slot::Ready(_) => true,
@@ -183,9 +341,9 @@ impl Window {
         if self.failed || self.terminated {
             return None;
         }
-        if let Some(Slot::InFlight { since, copies }) = self.slots.front_mut() {
-            if *copies < 2 && now.saturating_duration_since(*since) >= after {
-                *copies += 1;
+        if let Some(Slot::InFlight(f)) = self.slots.front_mut() {
+            if f.copies < 2 && now.saturating_duration_since(f.since) >= after {
+                f.copies += 1;
                 return Some(self.head);
             }
         }
@@ -201,16 +359,16 @@ impl Window {
         }
         let mut best: Option<(usize, Duration)> = None;
         for (pos, slot) in self.slots.iter().enumerate() {
-            if let Slot::InFlight { since, copies } = slot {
-                let age = now.saturating_duration_since(*since);
-                if *copies < 2 && age >= min_age && best.is_none_or(|(_, a)| age > a) {
+            if let Slot::InFlight(f) = slot {
+                let age = now.saturating_duration_since(f.since);
+                if f.copies < 2 && age >= min_age && best.is_none_or(|(_, a)| age > a) {
                     best = Some((pos, age));
                 }
             }
         }
         let (pos, _) = best?;
-        if let Slot::InFlight { copies, .. } = &mut self.slots[pos] {
-            *copies += 1;
+        if let Slot::InFlight(f) = &mut self.slots[pos] {
+            f.copies += 1;
         }
         Some(self.head + pos)
     }
@@ -384,6 +542,97 @@ mod tests {
         w.complete(0, data(&w, 0));
         assert_eq!(w.claim_endgame(t0 + Duration::from_secs(1), min), Some(1));
         assert_eq!(w.claim_endgame(t0 + Duration::from_secs(1), min), None);
+    }
+
+    /// Deterministic generator for the schedule test.
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    #[test]
+    fn split_parts_always_cover_the_block_exactly_over_200_random_schedules() {
+        let mut rng = 0x5EED_u64;
+        for round in 0..200 {
+            let len = 100_000 + lcg(&mut rng) % 900_000;
+            let mut w = win(len, len, 1);
+            let t0 = Instant::now();
+            assert_eq!(w.claim_next(t0), Some(0));
+            let ctl = w.ctl_of(0).unwrap();
+            let received = lcg(&mut rng) % (len / 2);
+            ctl.received
+                .store(received, std::sync::atomic::Ordering::SeqCst);
+            let split_at = received + 1 + lcg(&mut rng) % (len - received - 1);
+            let plan = StealPlan { block: 0, split_at };
+            let content: Vec<u8> = (0..len).map(|i| (i * 7 + round) as u8).collect();
+            let tail = w.apply_steal(plan).expect("steal accepted");
+            assert_eq!((tail.start, tail.end), (split_at, len), "round {round}");
+            assert_eq!(ctl.limit(), split_at);
+            // The same tail can never be taken twice.
+            assert!(w.apply_steal(plan).is_none());
+            // The victim overshoots by up to a chunk; the window must trim it.
+            let overshoot = lcg(&mut rng) % 20_000;
+            let victim_len = (split_at + overshoot).min(len);
+            let victim = Bytes::copy_from_slice(&content[..victim_len as usize]);
+            let thief = Bytes::copy_from_slice(&content[split_at as usize..]);
+            let whole = victim_len == len; // overshoot reached the end: nothing else needed
+            if lcg(&mut rng).is_multiple_of(2) {
+                w.complete(0, victim);
+                assert!(whole || matches!(w.advance(), Next::Pending));
+                w.complete_second(0, thief);
+            } else {
+                w.complete_second(0, thief);
+                assert!(matches!(w.advance(), Next::Pending));
+                w.complete(0, victim);
+            }
+            let got = expect_block(&mut w);
+            assert!(got[..] == content[..], "round {round}: parts differ");
+        }
+    }
+
+    #[test]
+    fn steal_is_refused_when_the_victim_is_past_the_split_or_hedged() {
+        let mut w = win(1000, 1000, 1);
+        w.claim_next(Instant::now());
+        w.ctl_of(0)
+            .unwrap()
+            .received
+            .store(600, std::sync::atomic::Ordering::SeqCst);
+        assert!(w
+            .apply_steal(StealPlan {
+                block: 0,
+                split_at: 500
+            })
+            .is_none());
+        let _ = w.claim_endgame(Instant::now() + Duration::from_secs(1), Duration::ZERO);
+        assert!(
+            w.apply_steal(StealPlan {
+                block: 0,
+                split_at: 800
+            })
+            .is_none(),
+            "a hedged block is not split"
+        );
+    }
+
+    #[test]
+    fn a_whole_block_from_a_hedge_copy_beats_the_split_parts() {
+        let mut w = win(1000, 1000, 1);
+        w.claim_next(Instant::now());
+        w.apply_steal(StealPlan {
+            block: 0,
+            split_at: 400,
+        })
+        .unwrap();
+        let whole = Bytes::from(vec![9u8; 1000]);
+        assert!(w.complete(0, whole.clone()));
+        assert_eq!(expect_block(&mut w), whole);
+        assert!(
+            !w.complete_second(0, Bytes::from(vec![1u8; 600])),
+            "late tail ignored"
+        );
     }
 
     #[test]

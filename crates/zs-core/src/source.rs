@@ -1,5 +1,8 @@
 //! The `RangeSource` abstraction every reader builds on.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use crate::{ByteRange, Result};
 
 /// A stream of chunks from one sequential GET.
@@ -14,6 +17,45 @@ pub struct SourceIdentity {
     pub accepts_ranges: bool,
 }
 
+/// Live control of one range fetch, shared between the fetcher and the scheduler.
+///
+/// `received` counts body bytes of the current attempt; the source updates it per chunk.
+/// Once `received >= limit` the source stops reading (dropping the body, which closes the
+/// request) and returns the bytes it has: at least `limit`, never more than the range.
+#[derive(Debug)]
+pub struct RangeCtl {
+    pub received: AtomicU64,
+    pub limit: AtomicU64,
+}
+
+impl Default for RangeCtl {
+    fn default() -> Self {
+        Self {
+            received: AtomicU64::new(0),
+            limit: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+impl RangeCtl {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::SeqCst)
+    }
+
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Ordering::SeqCst)
+    }
+
+    /// True when the fetcher should stop reading.
+    pub fn reached(&self) -> bool {
+        self.received() >= self.limit()
+    }
+}
+
 #[async_trait::async_trait]
 pub trait RangeSource: Send + Sync {
     fn identity(&self) -> &SourceIdentity;
@@ -23,6 +65,13 @@ pub trait RangeSource: Send + Sync {
     async fn read_suffix(&self, n: u64) -> Result<bytes::Bytes>;
     /// One sequential GET of the whole object. Used by the no-range fallback.
     async fn open_full_stream(&self) -> Result<ByteStream>;
+    /// Like `read_range`, but the caller may lower `ctl.limit` while the fetch runs to cut it
+    /// short (see `RangeCtl`). The default ignores `ctl` and reads the whole range.
+    async fn read_range_ctl(&self, range: ByteRange, ctl: Arc<RangeCtl>) -> Result<bytes::Bytes> {
+        let b = self.read_range(range).await?;
+        ctl.received.store(b.len() as u64, Ordering::SeqCst);
+        Ok(b)
+    }
     /// Cumulative number of throttling signals (429/503 answers and timeouts) seen so far,
     /// including ones that were retried. Feeds the adaptive connection controller.
     fn throttle_events(&self) -> u64 {

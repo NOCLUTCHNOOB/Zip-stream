@@ -9,6 +9,7 @@ pub mod controller;
 pub mod driver;
 pub mod gate;
 pub mod ordered_map;
+pub mod steal;
 pub mod window;
 
 pub use adapters::BlockingReader;

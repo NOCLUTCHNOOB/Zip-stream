@@ -48,6 +48,7 @@ async fn run(
         workers: max,
         hedge_after: Duration::from_secs(60),
         adaptive: adaptive.map(|interval| AdaptiveParams { start, interval }),
+        steal: true,
     };
     let t = Instant::now();
     let mut r = OrderedRangeReader::spawn(

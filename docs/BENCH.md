@@ -62,3 +62,24 @@ host with a large .tar.xz before relying on the number. Test: `xz_threads_1_vs_4
   1.21 s, 8.3x (gate: at least 5x).
 - Not done: a 1 GiB `get` against a real internet host (sandbox allowlist). Tests:
   `one_gib_over_loopback`, `throttled_server_is_at_least_5x_faster_with_8_connections` (ignored).
+
+## Part 13: adaptive concurrency, end-game hedging, sub-block stealing (loopback, release build)
+
+Server: 2 MiB/s per connection, 8 workers.
+
+| Case | 16 MiB, 1 MiB blocks | 32 MiB, 4 MiB blocks |
+|---|---|---|
+| all channels fast | 1.18 s | 2.35 s |
+| 1 of 8 channels at 20 KiB/s, stealing + hedging | 1.72 s (1.46x) | 4.60 s (1.96x) |
+| same, stealing disabled (hedging only) | not measured | 6.89 s (2.93x) |
+
+- With 1 MiB blocks the gate (within 1.5x of all-fast) holds; with 4 MiB blocks the slow
+  channel still costs about 2x, but stealing cuts the hedge-only time by a third.
+- Rates are estimated per block from received bytes, so a slow block is recognised after
+  about 200 ms, not after a fixed hedge timeout.
+- Auto concurrency (per-connection throttle 256 KiB/s, 10 MiB): auto reached the 8-channel
+  time within 25% (test `auto_mode_reaches_80_percent...`); against a shared 2 MiB/s pipe
+  it never went above 8 workers (it settled at 4).
+- HTTP/2 multiplexes requests as streams on one connection: all of this still works, but
+  per-connection throttles and "slow channel" are not the same thing there, so gains will
+  differ. Not measured.

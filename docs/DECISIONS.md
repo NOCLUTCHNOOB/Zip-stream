@@ -65,3 +65,9 @@
 | 2026-12-05 | 12 | Test hook env `ZIPSTREAM_TEST_ABORT_AFTER_BLOCKS` behind zs-raw feature `test-hooks`, enabled via zs-cli dev-dependencies | Same pattern as zs-zip |
 | 2026-12-05 | 12 | New dependencies: crc32fast, futures, bytes, tokio (zs-raw); crc32fast (zs-cli dev) | Per-block CRC and combine |
 | 2026-12-05 | 12 | New CLI subcommand `get`; `extract` on `Container::Raw` errors with a hint | As the plan says |
+| 2026-12-05 | 13 | `RangeSource` gains defaults `read_range_ctl`, `throttle_events`, `bytes_received`; new `zs_core::RangeCtl` | Stealing needs a cancellable partial fetch; the controller needs throttle and byte counters (HttpSource counts 429/503/timeouts per attempt, incl. retried ones) |
+| 2026-12-05 | 13 | `Config.adaptive_connections` (default false); `ReaderParams` gains `adaptive: Option<AdaptiveParams>` and `steal: bool` (Mode A sets both off) | Adaptivity is a Mode B reader feature for now |
+| 2026-12-05 | 13 | Controller reverts a useless step (gain < 5%) instead of only freezing; a 5-10% gain freezes and keeps it | Plan says "freeze"; a capped-at-4 server would otherwise settle at 6 |
+| 2026-12-05 | 13 | `pick_steal` takes `elapsed` per candidate instead of `now`/slots; extra `pick_hedge` (projected-finish duplicate) | Pure and testable without clocks; measured: stealing alone was not enough to beat hedge-only timing for a slow block already cut short |
+| 2026-12-05 | 13 | `--connections auto|N`: `auto` only adapts streamed archives; ranged zip and `get` use 8 | Mode A and Mode C have no controller yet |
+| 2026-12-05 | 13 | zs-testkit: `global_bps`, `slow_connections` (axum ConnectInfo); zs-net/zs-zip forward the new trait methods | Plan allows testkit and zs-core/source.rs edits |

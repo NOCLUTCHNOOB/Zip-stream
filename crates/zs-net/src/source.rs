@@ -8,7 +8,9 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use reqwest::header::{HeaderMap, CONTENT_ENCODING, CONTENT_RANGE, IF_RANGE, RANGE, RETRY_AFTER};
 use tokio_util::sync::CancellationToken;
-use zs_core::{ByteRange, ByteStream, Config, Error, RangeSource, Result, SourceIdentity};
+use zs_core::{
+    ByteRange, ByteStream, Config, Error, RangeCtl, RangeSource, Result, SourceIdentity,
+};
 
 use crate::header::{parse_content_range, range_header};
 use crate::retry::{retry_with, RetryPolicy};
@@ -108,7 +110,12 @@ impl HttpSource {
     }
 
     /// Reads exactly `expected_len` bytes, applying the stall timeout to every chunk.
-    async fn read_body(&self, resp: reqwest::Response, expected_len: u64) -> Result<Bytes> {
+    async fn read_body(
+        &self,
+        resp: reqwest::Response,
+        expected_len: u64,
+        ctl: Option<&RangeCtl>,
+    ) -> Result<Bytes> {
         let mut stream = Box::pin(resp.bytes_stream());
         let mut buf = BytesMut::with_capacity(expected_len.min(16 * 1024 * 1024) as usize);
         loop {
@@ -127,6 +134,13 @@ impl HttpSource {
                         return Err(Error::Network("body longer than requested range".into()));
                     }
                     buf.extend_from_slice(&chunk);
+                    if let Some(c) = ctl {
+                        c.received.store(buf.len() as u64, Ordering::SeqCst);
+                        if c.reached() {
+                            // Cut short by the scheduler: dropping `stream` closes the request.
+                            return Ok(buf.freeze());
+                        }
+                    }
                 }
             }
         }
@@ -137,7 +151,12 @@ impl HttpSource {
     }
 
     /// One attempt at a ranged GET, with every response check from the plan.
-    async fn fetch_once(&self, header_value: &str, expected: ByteRange) -> Result<Bytes> {
+    async fn fetch_once(
+        &self,
+        header_value: &str,
+        expected: ByteRange,
+        ctl: Option<&RangeCtl>,
+    ) -> Result<Bytes> {
         let validator = self.identity.etag.as_deref();
         let mut req = self
             .client
@@ -177,17 +196,25 @@ impl HttpSource {
         if matches!(cr.total, Some(t) if t != self.identity.total_len) {
             return Err(Error::RemoteChanged);
         }
-        self.read_body(resp, expected.len()).await
+        if let Some(c) = ctl {
+            c.received.store(0, Ordering::SeqCst); // a retry starts from scratch
+        }
+        self.read_body(resp, expected.len(), ctl).await
     }
 
-    async fn fetch(&self, header_value: String, expected: ByteRange) -> Result<Bytes> {
+    async fn fetch(
+        &self,
+        header_value: String,
+        expected: ByteRange,
+        ctl: Option<&RangeCtl>,
+    ) -> Result<Bytes> {
         retry_with(
             &self.cfg,
             &self.policy,
             &self.cancel,
             &|| self.hint(),
             || async {
-                let r = self.fetch_once(&header_value, expected).await;
+                let r = self.fetch_once(&header_value, expected, ctl).await;
                 if let Err(e) = &r {
                     self.note_throttle(e);
                 }
@@ -208,7 +235,14 @@ impl RangeSource for HttpSource {
         if range.is_empty() {
             return Ok(Bytes::new());
         }
-        self.fetch(range_header(range), range).await
+        self.fetch(range_header(range), range, None).await
+    }
+
+    async fn read_range_ctl(&self, range: ByteRange, ctl: Arc<RangeCtl>) -> Result<Bytes> {
+        if range.is_empty() {
+            return Ok(Bytes::new());
+        }
+        self.fetch(range_header(range), range, Some(&ctl)).await
     }
 
     async fn read_suffix(&self, n: u64) -> Result<Bytes> {
@@ -220,7 +254,7 @@ impl RangeSource for HttpSource {
         // The size is known from the probe, so ask for the explicit range: some object stores
         // (seen on GitHub release assets) answer `bytes=-N` with 501.
         let range = ByteRange::new(total - n, total);
-        self.fetch(range_header(range), range).await
+        self.fetch(range_header(range), range, None).await
     }
 
     fn throttle_events(&self) -> u64 {
