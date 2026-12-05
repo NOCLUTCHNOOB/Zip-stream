@@ -30,6 +30,7 @@ fn main() -> ExitCode {
 
     let connections = match &cli.cmd {
         Command::Extract(a) => a.connections.clamp(1, 256),
+        Command::Get(a) => a.connections.clamp(1, 256),
         Command::Probe(_) => 8,
     };
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         });
         let result = match cli.cmd {
             Command::Extract(a) => run::extract(a, cancel).await,
+            Command::Get(a) => run::get(a, cancel).await,
             Command::Probe(a) => run::probe(a, cancel).await,
         };
         match result {

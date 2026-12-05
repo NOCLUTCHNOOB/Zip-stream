@@ -22,6 +22,8 @@ pub struct Cli {
 pub enum Command {
     /// Download and extract an archive straight into a directory.
     Extract(ExtractArgs),
+    /// Download one file with many connections, writing straight to its final place.
+    Get(GetArgs),
     /// Show what a URL is (container, size, entries) without extracting.
     Probe(ProbeArgs),
 }
@@ -54,6 +56,33 @@ pub struct ExtractArgs {
     /// Ignore proxy environment variables (useful for local servers).
     #[arg(long)]
     pub no_proxy: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct GetArgs {
+    pub url: String,
+    /// Output file (default: the last part of the URL path).
+    pub out: Option<PathBuf>,
+    #[arg(long, default_value_t = 8)]
+    pub connections: usize,
+    #[arg(long, default_value = "4MiB", value_parser = parse_size)]
+    pub block_size: u64,
+    /// Replace an existing file and ignore an interrupted download.
+    #[arg(long)]
+    pub overwrite: bool,
+    /// Write to `<out>.zsdl` and rename when finished.
+    #[arg(long)]
+    pub partial_suffix: bool,
+    /// Expected CRC32 of the file, in hex.
+    #[arg(long, value_parser = parse_crc)]
+    pub crc32: Option<u32>,
+    #[arg(long)]
+    pub no_proxy: bool,
+}
+
+fn parse_crc(s: &str) -> Result<u32, String> {
+    let t = s.trim().trim_start_matches("0x");
+    u32::from_str_radix(t, 16).map_err(|_| format!("invalid CRC32 (hex expected): {s}"))
 }
 
 #[derive(Args, Debug)]
@@ -94,6 +123,24 @@ mod tests {
         assert!(parse_size("MiB").is_err());
         assert!(parse_size("4XB").is_err());
         assert!(parse_size("99999999999GiB").is_err());
+    }
+
+    #[test]
+    fn get_arguments() {
+        let c = Cli::try_parse_from([
+            "zipstream",
+            "get",
+            "http://x/f.bin",
+            "--crc32",
+            "0xDEADbeef",
+        ])
+        .unwrap();
+        let Command::Get(a) = c.cmd else {
+            panic!("get expected")
+        };
+        assert_eq!(a.crc32, Some(0xDEAD_BEEF));
+        assert!(a.out.is_none() && !a.overwrite && !a.partial_suffix);
+        assert!(Cli::try_parse_from(["zipstream", "get", "u", "--crc32", "zz"]).is_err());
     }
 
     #[test]

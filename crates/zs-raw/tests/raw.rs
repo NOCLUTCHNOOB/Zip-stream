@@ -320,3 +320,26 @@ async fn throttled_server_is_at_least_5x_faster_with_8_connections() {
     }
     assert!(times[0] / times[1] >= 5.0, "{times:?}");
 }
+
+/// `cargo test --release -p zs-raw --test raw one_gib -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "performance run, needs 1 GiB RAM and 1 GiB disk"]
+async fn one_gib_over_loopback() {
+    let chunk = pseudo_random(12, 1 << 20);
+    let data: Vec<u8> = chunk.iter().copied().cycle().take(1 << 30).collect();
+    let s = TestServer::start().await;
+    s.add_file("/g.bin", data, Behavior::default());
+    for conns in [8usize, 1] {
+        let o = opts(Path::new("unused"), 4 << 20, conns);
+        let ProbeOutcome::Ranged { source, .. } = probe(&s, "/g.bin", &o.cfg).await else {
+            panic!("expected ranges");
+        };
+        let d = tempfile::tempdir().unwrap();
+        let t = std::time::Instant::now();
+        download_raw(Arc::new(source), opts(&d.path().join("g"), 4 << 20, conns))
+            .await
+            .unwrap();
+        let el = t.elapsed().as_secs_f64();
+        println!("connections={conns}: {el:.2}s, {:.0} MiB/s", 1024.0 / el);
+    }
+}

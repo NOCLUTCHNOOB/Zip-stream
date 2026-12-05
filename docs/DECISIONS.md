@@ -60,3 +60,8 @@
 | 2026-12-04 | 11 | `source::open_stream` is async and takes `Taps`; returns `OpenedStream{decoded, notes,..}` | Parallel path yields already-decoded bytes and needs a tail read before choosing |
 | 2026-12-04 | 11 | Extra files `xz.rs`, `zstd_seekable.rs`, `parallel.rs`, `zs-reader/src/ordered_map.rs` | Parsing, choice logic and the ordered map are separately testable |
 | 2026-12-04 | 11 | `zs-net` `body_stream` fused | Probe can hit end-of-body before handing `rest` on |
+| 2026-12-05 | 12 | `RawOptions{cfg,out,overwrite,partial_suffix,crc32,progress,cancel}` and `RawReport{bytes,blocks,resumed_blocks}`; extra `download_sequential(first, rest, total_len, opts)` | The plan's snippet was truncated; the no-range path needs the probe's open stream, not a RangeSource |
+| 2026-12-05 | 12 | Sidecar is `<out>.zsj` also with `--partial-suffix` (data in `<out>.zsdl`) | One predictable sidecar name |
+| 2026-12-05 | 12 | Test hook env `ZIPSTREAM_TEST_ABORT_AFTER_BLOCKS` behind zs-raw feature `test-hooks`, enabled via zs-cli dev-dependencies | Same pattern as zs-zip |
+| 2026-12-05 | 12 | New dependencies: crc32fast, futures, bytes, tokio (zs-raw); crc32fast (zs-cli dev) | Per-block CRC and combine |
+| 2026-12-05 | 12 | New CLI subcommand `get`; `extract` on `Container::Raw` errors with a hint | As the plan says |

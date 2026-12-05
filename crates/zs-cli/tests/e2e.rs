@@ -431,3 +431,61 @@ async fn multiblock_tar_xz_extracts_through_the_cli_with_decode_threads() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(std::fs::read(dest.join("d/x.bin")).unwrap(), data);
 }
+
+fn get_args(s: &TestServer, path: &str, out: &Path, extra: &[&str]) -> Vec<String> {
+    let mut a: Vec<String> = ["get", "--no-proxy", "--block-size", "64KiB", &s.url(path)]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    a.push(out.display().to_string());
+    a.extend(extra.iter().map(|x| x.to_string()));
+    a
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn get_downloads_resumes_and_checks_crc() {
+    use zs_testkit::fixtures::pseudo_random;
+    let data = pseudo_random(11, 1_000_000);
+    let s = TestServer::start().await;
+    s.add_file("/data.bin", data.clone(), Behavior::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("data.bin");
+
+    // Aborted after 4 blocks: unfinished, exit 130 or 1, sidecar present.
+    let o = zipstream(
+        get_args(&s, "/data.bin", &out, &["--connections", "2"]),
+        vec![("ZIPSTREAM_TEST_ABORT_AFTER_BLOCKS", "4".into())],
+    )
+    .await;
+    assert!(!o.status.success());
+    assert!(tmp.path().join("data.bin.zsj").exists());
+
+    // Resume with a CRC check.
+    let crc = format!("{:08x}", crc32fast::hash(&data));
+    let o = zipstream(get_args(&s, "/data.bin", &out, &["--crc32", &crc]), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(std::fs::read(&out).unwrap(), data);
+    assert!(!tmp.path().join("data.bin.zsj").exists());
+
+    // Existing file is refused; a wrong CRC fails.
+    let o = zipstream(get_args(&s, "/data.bin", &out, &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--overwrite"), "{}", stderr(&o));
+    let o = zipstream(
+        get_args(&s, "/data.bin", &out, &["--overwrite", "--crc32", "1"]),
+        vec![],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("crc"), "{}", stderr(&o));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extract_on_a_plain_file_points_to_get() {
+    let s = TestServer::start().await;
+    s.add_file("/f.zip", vec![7u8; 5000], Behavior::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let o = zipstream(extract_args(&s, &tmp.path().join("o"), &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("zipstream get"), "{}", stderr(&o));
+}

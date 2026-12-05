@@ -2152,6 +2152,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "clap",
+ "crc32fast",
  "indicatif",
  "reqwest",
  "tempfile",

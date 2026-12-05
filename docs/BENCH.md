@@ -52,3 +52,13 @@ Loopback, release build (`cargo test --release -p zs-stream --test stream -- --i
 decode_threads=1 326 ms, decode_threads=4 237 ms (1.4x; the machine has only 2 cores and
 the data decodes very fast, so this under-states the gain). Re-run on a real multi-core
 host with a large .tar.xz before relying on the number. Test: `xz_threads_1_vs_4` (ignored).
+
+## Part 12: Mode C direct offset writes (loopback, 2-core sandbox, release build)
+
+- 1 GiB, 4 MiB blocks: 8 connections 2.39 s (428 MiB/s), 1 connection 2.20 s (466 MiB/s). On
+  loopback the disk and CPU are the limit, so more connections do not help; the gain
+  appears on a latency- or per-connection-throttled link.
+- Throttled server (2 MiB/s per response, 16 MiB): 1 connection 10.08 s, 8 connections
+  1.21 s, 8.3x (gate: at least 5x).
+- Not done: a 1 GiB `get` against a real internet host (sandbox allowlist). Tests:
+  `one_gib_over_loopback`, `throttled_server_is_at_least_5x_faster_with_8_connections` (ignored).

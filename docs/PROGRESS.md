@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 12 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH xz number is from a 2-core sandbox.
+Part 13 (see the plan). Open: CI never ran; Windows/macOS untested (positional.rs has an untested Windows branch); BENCH numbers are loopback only.
 
 ## Part log
 
@@ -63,3 +63,8 @@ Part 12 (see the plan). Open: CI never ran; Windows/macOS untested; BENCH xz num
 - Done: sequential xz; `OrderedMap`; xz index parser and independent block decoder; seekable zstd table; `parallel.rs` (parallel only with >=2 blocks and max block <= 64 MiB, else sequential with a Warning); xz routed in the CLI with `--decode-threads`; fixtures; 6 integration tests + 1 e2e; README build note (liblzma needs a C compiler).
 - Not done: real multi-core timing (BENCH has a 2-core loopback figure only).
 - Gotchas: probe may fully consume a short body, so `body_stream` is now fused; `StreamReader` is fused too (xz decoder reads past EOF).
+
+### Part 12: Mode C, direct pre-allocated offset writer
+- Done: `zs-raw` (positional writes, `BlockBitmap`, `.zsj` sidecar with CRC32, `download_raw` with pull-based block workers, resume, ETag/size check, `--partial-suffix`, CRC32 via `Hasher::combine`, `download_sequential` for servers without ranges); CLI `get` and an `extract` hint for plain files; 9 integration tests + 3 unit modules + 2 CLI e2e tests; two ignored perf tests.
+- Not done: the optional stretch (direct writes for large STORE zip entries in Mode A); a 1 GiB get from a real host.
+- Gotchas: block_size must be >= 64 KiB (Config::validate), so tests use 64 KiB blocks. Resumed blocks have no known CRC; with `--crc32` they are re-read from the file. The sidecar is only removed after verification, so a CRC mismatch keeps it. Sequential (no-range) downloads delete their file on failure because nothing marks it unfinished.

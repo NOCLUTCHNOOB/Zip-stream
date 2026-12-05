@@ -13,7 +13,7 @@ use zs_net::{probe_with, ClientOptions, ProbeOutcome};
 use zs_sink::SinkOptions;
 use zs_zip::{extract_zip, plan_zip, ExtractOptions, JournalOptions};
 
-use crate::cli::{ExtractArgs, ProbeArgs};
+use crate::cli::{ExtractArgs, GetArgs, ProbeArgs};
 use crate::progress::CliProgress;
 
 /// Removes credentials, query strings and fragments from every URL inside `text`.
@@ -224,6 +224,11 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
             let name = zs_stream::single_file_name(&url, container);
             zs_stream::extract_stream(outcome, name, opts).await
         }
+        (_, Container::Raw) => {
+            return Err(Error::Unsupported(
+                "this is not a supported archive; to just download it, use `zipstream get`".into(),
+            ))
+        }
         (_, other) => return Err(unsupported(other)),
     };
     progress.finish();
@@ -236,6 +241,75 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
         report.resumed_files,
         report.bytes_written,
         report.requests
+    );
+    Ok(())
+}
+
+/// Default output name: the last non-empty path segment of the URL.
+fn default_out_name(url: &reqwest::Url) -> String {
+    url.path_segments()
+        .and_then(|mut s| s.rfind(|p| !p.is_empty()))
+        .filter(|n| *n != "." && *n != "..")
+        .map_or_else(|| "download".to_string(), str::to_string)
+}
+
+pub async fn get(args: GetArgs, cancel: CancellationToken) -> Result<()> {
+    let cfg = Config {
+        connections: args.connections,
+        block_size: args.block_size,
+        ..Config::default()
+    };
+    cfg.validate()?;
+    let url = parse_url(&args.url)?;
+    let out = args
+        .out
+        .unwrap_or_else(|| std::path::PathBuf::from(default_out_name(&url)));
+    let progress = CliProgress::new(std::io::stderr().is_terminal());
+    let sink: Arc<dyn ProgressSink> = progress.clone();
+    let opts = zs_raw::RawOptions {
+        cfg: cfg.clone(),
+        out,
+        overwrite: args.overwrite,
+        partial_suffix: args.partial_suffix,
+        crc32: args.crc32,
+        progress: sink.clone(),
+        cancel: cancel.clone(),
+    };
+    tracing::info!("probing {}", scrub(url.as_str()));
+    let result = match do_probe(&url, &cfg, args.no_proxy, &cancel).await? {
+        ProbeOutcome::Ranged { source, .. } => {
+            let total = source.identity().total_len;
+            sink.on_event(zs_core::ProgressEvent::Planned {
+                entries: 1,
+                compressed: total,
+                uncompressed: total,
+            });
+            zs_raw::download_raw(Arc::new(source), opts).await
+        }
+        ProbeOutcome::NoRange {
+            total_len,
+            first_chunk,
+            rest,
+            ..
+        } => {
+            sink.on_event(zs_core::ProgressEvent::Warning(
+                "server ignores ranges: single connection, no resume".into(),
+            ));
+            if let Some(n) = total_len {
+                sink.on_event(zs_core::ProgressEvent::Planned {
+                    entries: 1,
+                    compressed: n,
+                    uncompressed: n,
+                });
+            }
+            zs_raw::download_sequential(first_chunk, rest, total_len, opts).await
+        }
+    };
+    progress.finish();
+    let report = result?;
+    println!(
+        "downloaded {} bytes ({} blocks, {} resumed)",
+        report.bytes, report.blocks, report.resumed_blocks
     );
     Ok(())
 }
@@ -262,6 +336,14 @@ mod tests {
             scrub("a http://h/p and https://h2/q?z=1 b"),
             "a http://h/p and https://h2/q b"
         );
+    }
+
+    #[test]
+    fn default_output_name_comes_from_the_url() {
+        let n = |s: &str| default_out_name(&reqwest::Url::parse(s).unwrap());
+        assert_eq!(n("http://h/a/b/file.iso?x=1"), "file.iso");
+        assert_eq!(n("http://h/a/b/"), "b");
+        assert_eq!(n("http://h/"), "download");
     }
 
     #[test]
