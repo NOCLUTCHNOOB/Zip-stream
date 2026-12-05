@@ -9,6 +9,10 @@ publish.workspace = true
 name = "zipstream"
 path = "src/main.rs"
 
+[features]
+# RAR support (needs the system libarchive when building).
+rar = ["zs-stream/rar"]
+
 [dependencies]
 zs-core.workspace = true
 zs-net.workspace = true

@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# RAR through the system libarchive (C library; the default build has no C dependency
+# besides liblzma).
+rar = ["dep:compress-tools"]
+
 [dependencies]
 zs-core.workspace = true
 zs-net.workspace = true
@@ -22,6 +27,7 @@ tokio-util.workspace = true
 zstd.workspace = true
 liblzma.workspace = true
 sevenz-rust2.workspace = true
+compress-tools = { workspace = true, optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
