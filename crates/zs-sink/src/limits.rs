@@ -40,12 +40,28 @@ impl LimitTracker {
             )));
         }
         let max_total = self.max_total;
-        self.total
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |t| {
-                t.checked_add(declared).filter(|n| *n <= max_total)
-            })
-            .map(|_| ())
-            .map_err(|_| Error::LimitExceeded("total uncompressed size over the limit".into()))
+        // Compare-and-swap loop (not `fetch_update`, which newer toolchains deprecate
+        // in favour of `try_update`, a method our MSRV does not have).
+        let mut current = self.total.load(Ordering::SeqCst);
+        loop {
+            let next = match current.checked_add(declared).filter(|n| *n <= max_total) {
+                Some(n) => n,
+                None => {
+                    return Err(Error::LimitExceeded(
+                        "total uncompressed size over the limit".into(),
+                    ))
+                }
+            };
+            match self.total.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(seen) => current = seen,
+            }
+        }
     }
 
     pub fn total_declared(&self) -> u64 {
