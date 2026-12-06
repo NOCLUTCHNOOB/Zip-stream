@@ -83,12 +83,14 @@ fn run_bytes(bytes: Vec<u8>, cfg: Config) -> Out {
         false,
     );
     let limits = LimitTracker::new(&cfg);
+    let len = bytes.len() as u64;
     let mut ctx = RarCtx {
         root: &root,
         meter: &mut meter,
         limits: &limits,
         progress: progress.as_ref(),
         max_entries: cfg.max_entries,
+        total_len: Some(len),
     };
     let result = extract_rar_blocking(std::io::Cursor::new(bytes), &mut ctx);
     let warnings = progress.0.lock().unwrap().clone();
@@ -300,14 +302,15 @@ fn an_existing_file_is_not_overwritten() {
     );
     let limits = LimitTracker::new(&cfg);
     let progress = Collect::default();
+    let a = rar5_stored(&[RarItem::File("a.txt", b"theirs")]);
     let mut ctx = RarCtx {
         root: &root,
         meter: &mut meter,
         limits: &limits,
         progress: &progress,
         max_entries: cfg.max_entries,
+        total_len: Some(a.len() as u64),
     };
-    let a = rar5_stored(&[RarItem::File("a.txt", b"theirs")]);
     assert!(extract_rar_blocking(std::io::Cursor::new(a), &mut ctx).is_err());
     assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"mine");
 }

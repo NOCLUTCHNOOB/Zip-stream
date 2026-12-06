@@ -26,7 +26,7 @@ use crate::rar_scan::{Scan, SharedScan};
 use crate::source::{open_stream, SourceError, Taps};
 
 /// How many leading bytes of the stream are kept so libarchive may "seek back" to them.
-const HEAD_CAP: u64 = 64 * 1024;
+const HEAD_CAP: u64 = 16 * 1024 * 1024;
 /// Bytes read up front to look at the archive's main header.
 const PEEK: usize = 64;
 
@@ -37,19 +37,26 @@ const S_IFLNK: u32 = 0o120_000;
 
 /// `Read + Seek` over a forward-only stream, which is what `compress-tools` asks for.
 ///
-/// libarchive's RAR readers never seek, but `compress-tools` rewinds to offset 0 after
-/// sniffing the first bytes. Forward seeks read and drop the skipped bytes. Backward seeks
-/// work only while everything read so far fits in the first [`HEAD_CAP`] bytes, which are
-/// kept for replay. Anything else (a real backward seek, or seeking from the end) is an
-/// error, so a change in libarchive's behaviour is reported instead of silently misreading
-/// the archive.
+/// libarchive's RAR readers do not need random access, but `compress-tools` rewinds to
+/// offset 0 after sniffing the first bytes, and libarchive 3.8.10+ asks for the stream's size
+/// (`seek(0, END)`, then back to where it was) before reading entries.
+///
+/// Forward seeks are lazy: the cursor moves at once and the skipped bytes are read and dropped
+/// only if something reads there, so a size query costs nothing. Seeking from the end works
+/// when the total length is known ([`RewindHead::with_len`]). Backward seeks work to anywhere
+/// at or after the stream's real position, and to earlier offsets only while everything read so
+/// far fits in the first [`HEAD_CAP`] bytes, which are kept for replay. Anything else is an
+/// error, so a change in libarchive's behaviour is reported instead of silently misreading the
+/// archive.
 pub struct RewindHead<R> {
     inner: R,
     head: Vec<u8>,
     /// Bytes taken from `inner` so far.
     taken: u64,
-    /// Position of the virtual cursor.
+    /// Position of the virtual cursor (may be ahead of `taken` after a lazy forward seek).
     pos: u64,
+    /// Total length of the stream, when known (for seeks from the end).
+    len: Option<u64>,
     /// Sees every byte once, in order, as it is taken from `inner`.
     tap: Option<Scan>,
 }
@@ -61,8 +68,18 @@ impl<R: Read> RewindHead<R> {
             head: Vec::new(),
             taken: 0,
             pos: 0,
+            len: None,
             tap: None,
         }
+    }
+
+    /// Declares the stream's length so seeks from the end work. It is honoured only when the
+    /// whole stream fits in the replay window ([`HEAD_CAP`]): libarchive's format probes read
+    /// the tail and then rewind to 0, which a forward-only stream can serve only from the kept
+    /// head. Longer streams keep refusing seeks from the end, which libarchive handles.
+    pub fn with_len(mut self, len: Option<u64>) -> Self {
+        self.len = len.filter(|n| *n <= HEAD_CAP);
+        self
     }
 
     pub fn with_tap(mut self, tap: Scan) -> Self {
@@ -89,12 +106,31 @@ impl<R: Read> RewindHead<R> {
     fn can_replay(&self) -> bool {
         self.taken <= HEAD_CAP
     }
+
+    /// Reads and drops bytes until the stream position reaches the cursor. Returns `true`
+    /// when the stream ended first (the cursor is then left where it was asked to be).
+    fn skip_to_cursor(&mut self) -> io::Result<bool> {
+        let target = self.pos;
+        self.pos = self.taken;
+        let mut sink = [0u8; 16 * 1024];
+        while self.pos < target {
+            let want = ((target - self.pos) as usize).min(sink.len());
+            if self.read(&mut sink[..want])? == 0 {
+                self.pos = target;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl<R: Read> Read for RewindHead<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
+        }
+        if self.pos > self.taken && self.skip_to_cursor()? {
+            return Ok(0); // the stream ended before the cursor
         }
         if self.pos < self.taken {
             // Replaying kept bytes (only possible while `head` holds everything taken).
@@ -120,42 +156,35 @@ impl<R: Read> Read for RewindHead<R> {
 
 impl<R: Read> Seek for RewindHead<R> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let bad = |m: &'static str| io::Error::new(io::ErrorKind::InvalidInput, m);
         let target = match to {
             SeekFrom::Start(n) => n,
-            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "seek before the start")
-            })?,
-            SeekFrom::End(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "the archive stream has no known end to seek from",
-                ))
-            }
+            SeekFrom::Current(d) => self
+                .pos
+                .checked_add_signed(d)
+                .ok_or_else(|| bad("seek before the start"))?,
+            SeekFrom::End(d) => match self.len {
+                Some(len) => len
+                    .checked_add_signed(d)
+                    .ok_or_else(|| bad("seek before the start"))?,
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the archive stream has no known end to seek from",
+                    ))
+                }
+            },
         };
-        if target < self.pos && !(self.can_replay() && target <= self.taken) {
+        if target < self.taken && !self.can_replay() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "backward seek on a forward-only stream",
             ));
         }
-        if target <= self.taken {
-            self.pos = target;
-            return Ok(target);
-        }
-        // Forward past what was taken: read and drop.
-        self.pos = self.taken;
-        let mut sink = [0u8; 16 * 1024];
-        while self.pos < target {
-            let want = ((target - self.pos) as usize).min(sink.len());
-            let n = self.read(&mut sink[..want])?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "seek past the end of the stream",
-                ));
-            }
-        }
-        Ok(self.pos)
+        // At or ahead of the stream position the move is free; the skipped bytes are read
+        // and dropped only if someone reads there. Earlier offsets replay the kept head.
+        self.pos = target;
+        Ok(target)
     }
 }
 
@@ -285,6 +314,8 @@ pub struct RarCtx<'a> {
     pub limits: &'a LimitTracker,
     pub progress: &'a dyn ProgressSink,
     pub max_entries: u64,
+    /// Length of the archive stream, when known (libarchive 3.8.10+ asks for it).
+    pub total_len: Option<u64>,
 }
 
 enum Current {
@@ -321,11 +352,15 @@ fn warn_skip(ctx: &RarCtx<'_>, what: &str, name: &str) {
 pub fn extract_rar_blocking<R: Read>(reader: R, ctx: &mut RarCtx<'_>) -> Result<RarReport> {
     ensure_utf8_locale();
     let shared: SharedScan = Arc::default();
-    let mut shim = RewindHead::new(reader).with_tap(Scan::new(shared.clone()));
+    let mut shim = RewindHead::new(reader)
+        .with_len(ctx.total_len)
+        .with_tap(Scan::new(shared.clone()));
+    let seekable_end = shim.len.is_some();
     let head = shim.peek(PEEK).map_err(io_to_error)?;
     if !(head.starts_with(b"Rar!\x1a\x07\x00") || head.starts_with(b"Rar!\x1a\x07\x01\x00")) {
         return Err(Error::Corrupt("RAR: missing RAR signature".into()));
     }
+    let rar4 = head.starts_with(b"Rar!\x1a\x07\x00");
     if is_volume(&head) {
         return Err(Error::Unsupported(
             "multi-volume RAR archives are not supported".into(),
@@ -344,6 +379,16 @@ pub fn extract_rar_blocking<R: Read>(reader: R, ctx: &mut RarCtx<'_>) -> Result<
     match result {
         Err(Error::Corrupt(_) | Error::Unsupported(_)) if encrypted => {
             Err(Error::Unsupported("encrypted".into()))
+        }
+        // libarchive 3.8.10+ cannot open a RAR4 archive without seeking from its end, and its
+        // error text then names an unrelated format. Say what is actually going on.
+        Err(Error::Corrupt(m)) if !seekable_end && rar4 && m.contains("7-Zip header") => {
+            Err(Error::Unsupported(format!(
+                "this libarchive needs a seekable source to open RAR4 archives; \
+                 only RAR4 files up to {} MiB work through a forward-only stream \
+                 (RAR5 is unaffected)",
+                HEAD_CAP / (1024 * 1024)
+            )))
         }
         // libarchive reports an archive cut between two entries as an empty tail.
         Ok(_) if truncated => Err(Error::Corrupt(
@@ -510,6 +555,8 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
         uncompressed: 0,
     });
 
+    // 0 means the server did not say how long the body is.
+    let total_len = Some(opened.identity.total_len).filter(|n| *n > 0);
     let reader = opened.reader;
     let job_cancel = opts.cancel.clone();
     let job = tokio::task::spawn_blocking(move || -> Result<ExtractReport> {
@@ -528,6 +575,7 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
             limits: &limits,
             progress: opts.progress.as_ref(),
             max_entries: opts.cfg.max_entries,
+            total_len,
         };
         let r = extract_rar_blocking(reader, &mut ctx)?;
         Ok(ExtractReport {
@@ -585,15 +633,49 @@ mod tests {
 
     #[test]
     fn forward_seek_skips_and_far_back_seek_fails() {
-        let d = data(200_000);
+        let n = HEAD_CAP as usize + 200_000;
+        let d = data(n);
         let mut s = RewindHead::new(io::Cursor::new(d.clone()));
-        assert_eq!(s.seek(SeekFrom::Start(150_000)).unwrap(), 150_000);
+        let at = n - 1000;
+        assert_eq!(s.seek(SeekFrom::Start(at as u64)).unwrap(), at as u64);
         let mut b = [0u8; 4];
         s.read_exact(&mut b).unwrap();
-        assert_eq!(b, d[150_000..150_004]);
+        assert_eq!(b, d[at..at + 4]);
         let e = s.seek(SeekFrom::Start(10)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        // The length is unknown, so seeking from the end is refused.
         assert!(s.seek(SeekFrom::End(0)).is_err());
+    }
+
+    #[test]
+    fn a_length_beyond_the_replay_window_is_ignored() {
+        let mut s = RewindHead::new(io::Cursor::new(data(10))).with_len(Some(HEAD_CAP + 1));
+        assert!(s.seek(SeekFrom::End(0)).is_err());
+    }
+
+    #[test]
+    fn a_size_query_is_free_and_the_cursor_can_come_back() {
+        let d = data(300_000);
+        let mut s = RewindHead::new(io::Cursor::new(d.clone())).with_len(Some(300_000));
+        let mut b = vec![0u8; 100_000];
+        s.read_exact(&mut b).unwrap();
+        // What libarchive 3.8.10+ does: seek to the end, then back to where it was.
+        assert_eq!(s.seek(SeekFrom::End(0)).unwrap(), 300_000);
+        assert_eq!(s.seek(SeekFrom::Start(100_000)).unwrap(), 100_000);
+        assert_eq!(s.taken, 100_000, "the size query must not read the stream");
+        let mut rest = Vec::new();
+        s.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, d[100_000..]);
+    }
+
+    #[test]
+    fn reading_after_a_seek_to_the_end_drains_the_stream_through_the_tap() {
+        let d = data(50_000);
+        let mut s = RewindHead::new(io::Cursor::new(d)).with_len(Some(50_000));
+        s.seek(SeekFrom::End(0)).unwrap();
+        let mut b = [0u8; 8];
+        assert_eq!(s.read(&mut b).unwrap(), 0);
+        assert_eq!(s.taken, 50_000);
     }
 
     #[test]
@@ -609,9 +691,11 @@ mod tests {
     }
 
     #[test]
-    fn seeking_past_the_end_is_an_error() {
+    fn reading_past_the_end_after_a_far_seek_gives_eof() {
         let mut s = RewindHead::new(io::Cursor::new(data(10)));
-        assert!(s.seek(SeekFrom::Start(100)).is_err());
+        s.seek(SeekFrom::Start(100)).unwrap();
+        let mut b = [0u8; 4];
+        assert_eq!(s.read(&mut b).unwrap(), 0);
     }
 
     #[test]

@@ -93,3 +93,24 @@
 | 2026-12-06 | 16 | `rust-version = "1.97"` (the version it was built with, not a measured minimum); `[profile.release]` lto=thin, codegen-units=1, panic=unwind | Writers clean up on drop, so unwind is kept |
 | 2026-12-06 | 16 | `deny.toml`: wildcards denied except path deps; `unrar` banned; `pin-project-lite` bumped (0.2.18 was yanked) | Plan; supply chain |
 | 2026-12-06 | 16 | zs-cli dev-dep `tar`; zs-testkit unchanged | Hard-link tar fixture in the security suite |
+
+## First CI run (2026-12-06): what it found and what changed
+CI uses the newest stable Rust (1.100.1) and Homebrew's libarchive (3.8.11); development used
+Rust 1.97 and libarchive 3.7.2.
+- `Atomic::fetch_update` is deprecated on newer Rust; replaced by `compare_exchange` loops
+  (builds on both). Unused workspace keys removed; crates inherit `rust-version`.
+- Windows: `Journal::open_append` truncated a torn tail through an append-only handle, which
+  Windows refuses (os error 5). It now truncates through a separate write handle. This was a
+  real resume bug on Windows. The streamed-zip test fixture now sets explicit permissions so
+  the zip crate takes the same (seek-free) path on every host.
+- The stealing timing test keeps its 1.5x bound on Linux and uses 2.5x elsewhere (shared runners
+  have noisy timers; without stealing the slow channel costs ~50 s, so 2.5x still proves it).
+  It can also fail on Linux when the whole workspace is tested in parallel on a loaded box; it
+  passes when run alone.
+- libarchive 3.8.10+ opens a RAR4 archive only if it can seek from the end (its ZIP probe runs
+  for RAR4, whose bid is lower than RAR5's). `RewindHead` now supports lazy forward seeks and
+  seeks from the end, but only when the whole archive fits in the 16 MiB replay window, because
+  the probes read the tail and then rewind to 0. Larger RAR4 archives from a forward-only stream
+  fail on libarchive 3.8.10+ with an `Unsupported` error that says so; RAR5 and libarchive
+  <= 3.8.9 are unaffected. A proper fix is a random-access source (range reads) for RAR4;
+  not done. Verified by building libarchive 3.8.9 and 3.8.11 locally.

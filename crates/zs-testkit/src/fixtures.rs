@@ -184,7 +184,11 @@ pub fn zip_streamed(entries: &[(&str, Vec<u8>)], deflate: bool) -> Vec<u8> {
     };
     let mut zip = ZipWriter::new_stream(Vec::new());
     for (name, data) in entries {
-        let opts = SimpleFileOptions::default().compression_method(method);
+        // Explicit permissions pin the "made by" system to Unix on every host; without them
+        // the zip crate takes a different (DOS-attribute) path on Windows that needs a seek.
+        let opts = SimpleFileOptions::default()
+            .compression_method(method)
+            .unix_permissions(0o644);
         zip.start_file(*name, opts).expect("fixture: start_file");
         zip.write_all(data).expect("fixture: write_all");
     }
