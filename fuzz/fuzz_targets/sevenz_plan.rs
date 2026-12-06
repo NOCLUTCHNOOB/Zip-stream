@@ -20,5 +20,8 @@ fuzz_target!(|data: &[u8]| {
     let handle = rt.handle().clone();
     let src: Arc<dyn RangeSource> = Arc::new(MemSource::new(data.to_vec()));
     let cfg = Config { max_entries: 10_000, ..Config::default() };
-    let _ = rt.block_on(tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg)));
+    // `spawn_blocking` must run inside the runtime, so build the future inside `block_on`.
+    let _ = rt.block_on(async move {
+        tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg)).await
+    });
 });
