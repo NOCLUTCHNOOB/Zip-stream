@@ -184,6 +184,17 @@ impl HttpSource {
             }
         }
         Self::check_encoding(resp.headers())?;
+        // A server that ignores If-Range may still tell us the object changed.
+        if let (Some(want), Some(got)) = (
+            validator,
+            resp.headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+        ) {
+            if got.trim_start_matches("W/") != want.trim_start_matches("W/") {
+                return Err(Error::RemoteChanged);
+            }
+        }
         let cr = resp
             .headers()
             .get(CONTENT_RANGE)
