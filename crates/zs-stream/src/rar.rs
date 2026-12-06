@@ -195,7 +195,12 @@ impl<R: Read> Seek for RewindHead<R> {
 /// any extraction. Call it early (the CLI does so before starting its runtime): changing the
 /// environment while other threads read it is not safe in general.
 pub fn ensure_utf8_locale() {
+    // macOS has no `C.UTF-8`; `en_US.UTF-8` ships with every install.
     #[cfg(target_os = "linux")]
+    const UTF8_LOCALE: &str = "C.UTF-8";
+    #[cfg(target_os = "macos")]
+    const UTF8_LOCALE: &str = "en_US.UTF-8";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -211,9 +216,9 @@ pub fn ensure_utf8_locale() {
                 return;
             }
             if get("LC_ALL").is_some() {
-                std::env::set_var("LC_ALL", "C.UTF-8");
+                std::env::set_var("LC_ALL", UTF8_LOCALE);
             } else {
-                std::env::set_var("LC_CTYPE", "C.UTF-8");
+                std::env::set_var("LC_CTYPE", UTF8_LOCALE);
             }
         });
     }

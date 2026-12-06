@@ -48,6 +48,7 @@ jobs:
           "$(brew --prefix libarchive)/bin/bsdtar" --version
           "$(brew --prefix libarchive)/bin/bsdtar" -tvf tests/fixtures/rar4_stored.rar
           xxd tests/fixtures/rar4_stored.rar | head -3
+          locale; ls /usr/share/locale | grep -i utf || true
       - run: cargo test -p zs-stream -p zs-cli --features zs-stream/rar,zs-cli/rar --no-fail-fast
   msrv:
     # The declared rust-version in Cargo.toml must keep building.

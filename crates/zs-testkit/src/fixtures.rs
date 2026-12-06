@@ -175,24 +175,83 @@ pub fn gzip_zeros(n: u64) -> Vec<u8> {
     e.finish().expect("fixture: gzip finish")
 }
 
-/// Zip written the way a streaming producer does (sizes in trailing data descriptors).
+/// Zip written the way a streaming producer does: every entry has its sizes and CRC in a
+/// trailing data descriptor (flag bit 3), and the local header says zero. Written by hand so
+/// the bytes are identical on every host (the `zip` crate's streaming writer needs a seek
+/// that fails on Windows).
 pub fn zip_streamed(entries: &[(&str, Vec<u8>)], deflate: bool) -> Vec<u8> {
-    let method = if deflate {
-        CompressionMethod::Deflated
-    } else {
-        CompressionMethod::Stored
-    };
-    let mut zip = ZipWriter::new_stream(Vec::new());
-    for (name, data) in entries {
-        // Explicit permissions pin the "made by" system to Unix on every host; without them
-        // the zip crate takes a different (DOS-attribute) path on Windows that needs a seek.
-        let opts = SimpleFileOptions::default()
-            .compression_method(method)
-            .unix_permissions(0o644);
-        zip.start_file(*name, opts).expect("fixture: start_file");
-        zip.write_all(data).expect("fixture: write_all");
+    fn u16le(v: &mut Vec<u8>, n: u16) {
+        v.extend_from_slice(&n.to_le_bytes());
     }
-    zip.finish().expect("fixture: finish").into_inner()
+    fn u32le(v: &mut Vec<u8>, n: u32) {
+        v.extend_from_slice(&n.to_le_bytes());
+    }
+    let method: u16 = if deflate { 8 } else { 0 };
+    const DOS_DATE_1980_01_01: u16 = (1 << 5) | 1;
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32fast::hash(data);
+        let body = if deflate {
+            let mut e =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(data).expect("fixture: deflate write");
+            e.finish().expect("fixture: deflate finish")
+        } else {
+            data.clone()
+        };
+        // Local file header, sizes and CRC left at zero.
+        u32le(&mut out, 0x0403_4b50);
+        u16le(&mut out, 20);
+        u16le(&mut out, 0x0008);
+        u16le(&mut out, method);
+        u16le(&mut out, 0);
+        u16le(&mut out, DOS_DATE_1980_01_01);
+        u32le(&mut out, 0);
+        u32le(&mut out, 0);
+        u32le(&mut out, 0);
+        u16le(&mut out, name.len() as u16);
+        u16le(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&body);
+        // Data descriptor.
+        u32le(&mut out, 0x0807_4b50);
+        u32le(&mut out, crc);
+        u32le(&mut out, body.len() as u32);
+        u32le(&mut out, data.len() as u32);
+        // Central directory entry carries the real values.
+        u32le(&mut central, 0x0201_4b50);
+        u16le(&mut central, 20);
+        u16le(&mut central, 20);
+        u16le(&mut central, 0x0008);
+        u16le(&mut central, method);
+        u16le(&mut central, 0);
+        u16le(&mut central, DOS_DATE_1980_01_01);
+        u32le(&mut central, crc);
+        u32le(&mut central, body.len() as u32);
+        u32le(&mut central, data.len() as u32);
+        u16le(&mut central, name.len() as u16);
+        u16le(&mut central, 0);
+        u16le(&mut central, 0);
+        u16le(&mut central, 0);
+        u16le(&mut central, 0);
+        u32le(&mut central, 0o100_644 << 16);
+        u32le(&mut central, offset);
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd_offset = out.len() as u32;
+    let cd_len = central.len() as u32;
+    out.extend_from_slice(&central);
+    u32le(&mut out, 0x0605_4b50);
+    u16le(&mut out, 0);
+    u16le(&mut out, 0);
+    u16le(&mut out, entries.len() as u16);
+    u16le(&mut out, entries.len() as u16);
+    u32le(&mut out, cd_len);
+    u32le(&mut out, cd_offset);
+    u16le(&mut out, 0);
+    out
 }
 
 /// Single-block xz (what `xz -6` makes for any input read in one go).

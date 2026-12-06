@@ -124,7 +124,11 @@ fn rar4_stored_keeps_directories_files_and_unicode_names() {
         t["sub/with space/long fn.txt"].as_deref(),
         Some(&b"long fn\n"[..])
     );
-    assert_eq!(t["sub/üȵĩöḋè/file.txt"].as_deref(), Some(&b"file\n"[..]));
+    let keys: Vec<_> = t.keys().collect();
+    let uni = t
+        .get("sub/üȵĩöḋè/file.txt")
+        .unwrap_or_else(|| panic!("unicode entry missing; extracted: {keys:?}"));
+    assert_eq!(uni.as_deref(), Some(&b"file\n"[..]));
     assert!(t.contains_key("sub/empty/"));
 }
 
