@@ -1,13 +1,20 @@
 //! The destination root and per-entry writers. Files are written straight to their final
 //! names (no temp or `.part` file); a writer that is dropped unfinished removes its file.
+//!
+//! Every file-system operation goes through a `cap_std::fs::Dir` opened on the root, so the
+//! kernel (openat2/`RESOLVE_BENEATH` or an equivalent walk) keeps it inside the root even if
+//! a path component is swapped for a symlink after our own check. The check in
+//! `checked_path` stays as the first line of defence: it gives a clear `UnsafePath` error
+//! and refuses symlinks that would stay inside the root as well.
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, File, OpenOptions};
 use zs_core::{Error, Result};
 
 use crate::path::RelPath;
@@ -36,6 +43,7 @@ pub enum OpenMode {
 
 pub struct DestRoot {
     root: PathBuf,
+    dir: Arc<Dir>,
     seen: Mutex<HashSet<String>>,
     opts: SinkOptions,
 }
@@ -44,8 +52,11 @@ impl DestRoot {
     /// Creates the root if needed and canonicalises it once.
     pub fn new(root: &Path, opts: SinkOptions) -> Result<Self> {
         std::fs::create_dir_all(root)?;
+        let root = root.canonicalize()?;
+        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
         Ok(Self {
-            root: root.canonicalize()?,
+            root,
+            dir: Arc::new(dir),
             seen: Mutex::new(HashSet::new()),
             opts,
         })
@@ -101,14 +112,15 @@ impl DestRoot {
     }
 
     pub fn create_dir(&self, rel: &RelPath, mode: Option<u32>) -> Result<()> {
-        let path = self.checked_path(rel)?;
-        std::fs::create_dir_all(&path)?;
+        self.checked_path(rel)?;
+        let rel_path = rel.to_path_buf();
+        self.dir.create_dir_all(&rel_path)?;
         #[cfg(unix)]
         if let Some(m) = mode {
-            use std::os::unix::fs::PermissionsExt;
+            use cap_std::fs::PermissionsExt;
             // Keep owner rwx so later entries can still be written into the directory.
-            let perms = std::fs::Permissions::from_mode((m & 0o777) | 0o700);
-            std::fs::set_permissions(&path, perms)?;
+            let perms = cap_std::fs::Permissions::from_mode((m & 0o777) | 0o700);
+            self.dir.set_permissions(&rel_path, perms)?;
         }
         #[cfg(not(unix))]
         let _ = mode;
@@ -124,8 +136,9 @@ impl DestRoot {
         mode: OpenMode,
     ) -> Result<EntryWriter> {
         let path = self.resolve_file(rel)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let rel_path = rel.to_path_buf();
+        if let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.dir.create_dir_all(parent)?;
         }
         let mut oo = OpenOptions::new();
         oo.write(true);
@@ -134,7 +147,7 @@ impl DestRoot {
                 oo.create_new(true);
             }
             OpenMode::Truncate => {
-                if let Ok(m) = std::fs::symlink_metadata(&path) {
+                if let Ok(m) = self.dir.symlink_metadata(&rel_path) {
                     if !m.file_type().is_file() {
                         return Err(Error::UnsafePath(format!(
                             "{} exists and is not a regular file",
@@ -145,9 +158,11 @@ impl DestRoot {
                 oo.create(true).truncate(true);
             }
         }
-        let file = oo.open(&path)?;
+        let file = self.dir.open_with(&rel_path, &oo)?;
         Ok(EntryWriter {
             file: Some(file),
+            dir: self.dir.clone(),
+            rel: rel_path,
             path,
             name: rel.to_unix_string(),
             written: 0,
@@ -160,6 +175,10 @@ impl DestRoot {
 
 pub struct EntryWriter {
     file: Option<File>,
+    dir: Arc<Dir>,
+    /// Path relative to the root, which is what every operation uses.
+    rel: PathBuf,
+    /// Absolute path, for display and for callers that read the file back.
     path: PathBuf,
     name: String,
     written: u64,
@@ -218,20 +237,21 @@ impl EntryWriter {
                 });
             }
         }
-        if let Some(mut f) = self.file.take() {
+        if let Some(f) = self.file.take() {
+            let mut f = f.into_std();
             f.flush()?;
+            if let Some(t) = mtime {
+                f.set_modified(t)?;
+            }
+            #[cfg(unix)]
+            if let Some(m) = mode {
+                use std::os::unix::fs::PermissionsExt;
+                // setuid, setgid and sticky bits are never applied.
+                f.set_permissions(std::fs::Permissions::from_mode(m & 0o777))?;
+            }
+            #[cfg(not(unix))]
+            let _ = mode;
         }
-        if let Some(t) = mtime {
-            filetime::set_file_mtime(&self.path, filetime::FileTime::from_system_time(t))?;
-        }
-        #[cfg(unix)]
-        if let Some(m) = mode {
-            use std::os::unix::fs::PermissionsExt;
-            // setuid, setgid and sticky bits are never applied.
-            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(m & 0o777))?;
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
         self.finished = true;
         Ok(self.written)
     }
@@ -241,7 +261,7 @@ impl Drop for EntryWriter {
     fn drop(&mut self) {
         if !self.finished {
             drop(self.file.take());
-            let _ = std::fs::remove_file(&self.path);
+            let _ = self.dir.remove_file(&self.rel);
         }
     }
 }
@@ -445,5 +465,53 @@ mod tests {
             .create_file(&rel("final"), None, OpenMode::Truncate)
             .is_err());
         assert!(!outside.join("target").exists());
+    }
+
+    /// The check-then-use race: another process swaps a directory for a symlink to the
+    /// outside while files are being created. The pre-check can lose that race; the
+    /// cap-std handle must make it harmless.
+    #[cfg(unix)]
+    #[test]
+    fn swapping_a_directory_for_a_symlink_never_writes_outside() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        let outside = d.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let r = DestRoot::new(
+            &out,
+            SinkOptions {
+                detect_case_collisions: false,
+            },
+        )
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (stop, out, outside) = (stop.clone(), out.clone(), outside.clone());
+            std::thread::spawn(move || {
+                let sub = out.join("sub");
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_dir_all(&sub);
+                    let _ = std::os::unix::fs::symlink(&outside, &sub);
+                    let _ = std::fs::remove_file(&sub);
+                    let _ = std::fs::create_dir(&sub);
+                }
+            })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut i = 0;
+        while std::time::Instant::now() < deadline {
+            i += 1;
+            let name = format!("sub/f{i}");
+            if let Ok(mut w) = r.create_file(&rel(&name), None, OpenMode::CreateNew) {
+                let _ = w.write_all(b"data");
+                let _ = w.finish(None, None, None);
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        let leaked: Vec<_> = std::fs::read_dir(&outside).unwrap().collect();
+        assert!(leaked.is_empty(), "{} files escaped", leaked.len());
+        assert!(i > 100, "the loop ran only {i} times");
     }
 }

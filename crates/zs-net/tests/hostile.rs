@@ -308,7 +308,7 @@ async fn a_slow_loris_sender_trips_the_stall_timeout() {
     // Headers and then nothing at all.
     let url = serve(after_probe(|(s, e)| {
         let mut rep = honest(Some((s, e)));
-        rep.body.truncate(0);
+        rep.body.clear();
         rep.after = After::Hang;
         rep
     }))

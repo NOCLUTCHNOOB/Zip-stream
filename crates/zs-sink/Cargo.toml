@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 crc32fast.workspace = true
-filetime = "0.2.30"
+cap-std.workspace = true
 fs4 = "1.1.1"
 serde.workspace = true
 serde_json.workspace = true

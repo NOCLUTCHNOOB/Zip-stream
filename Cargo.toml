@@ -38,6 +38,7 @@ tar = "0.4"
 liblzma = { version = "0.4.9", default-features = false }
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "deflate", "ppmd", "aes256"] }
 zstd = "0.13"
+cap-std = "4"
 compress-tools = { version = "0.16.1", default-features = false }
 
 zs-core = { path = "crates/zs-core" }
