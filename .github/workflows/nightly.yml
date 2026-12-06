@@ -6,6 +6,10 @@ on:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+    env:
+      # rust-toolchain.toml pins stable, which would override the nightly install below and
+      # reject the sanitizer flags; this variable wins over the file.
+      RUSTUP_TOOLCHAIN: nightly
     strategy:
       fail-fast: false
       matrix:
