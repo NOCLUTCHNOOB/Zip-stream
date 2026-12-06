@@ -22,7 +22,8 @@ jobs:
           workspaces: fuzz
       - run: cargo install cargo-fuzz --locked
       - name: Seed corpus from the fixtures
-        run: FUZZ_SEED_DIR=fuzz/corpus cargo test -p zs-cli --test robust -- --ignored write_fuzz_seeds
+        # cargo test runs inside the crate directory, so the path must be absolute.
+        run: FUZZ_SEED_DIR="$GITHUB_WORKSPACE/fuzz/corpus" cargo test -p zs-cli --test robust -- --ignored write_fuzz_seeds
       - name: Fuzz for 10 minutes (any crash, or an allocation over 256 MiB, fails the job)
         run: cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=1024 -malloc_limit_mb=256
       - uses: actions/upload-artifact@v4
