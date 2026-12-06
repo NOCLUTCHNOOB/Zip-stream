@@ -96,8 +96,11 @@ async fn one_slow_channel_in_eight_costs_at_most_half_again() {
         "all fast: {:.2}s | 1 of 8 slow, stealing on: {:.2}s ({} steals, {} hedges)",
         base.secs, with.secs, with.steals, with.hedges
     );
+    // 1.5x on Linux. Shared macOS/Windows CI runners have noisy timers, so they get a wider
+    // bound; without stealing the slow channel would cost ~50 s here, so 2.5x still proves it.
+    let factor = if cfg!(target_os = "linux") { 1.5 } else { 2.5 };
     assert!(
-        with.secs <= base.secs * 1.5,
+        with.secs <= base.secs * factor,
         "slow channel cost {:.2}s vs {:.2}s",
         with.secs,
         base.secs

@@ -132,10 +132,13 @@ impl Journal {
         let path = Self::path_in(dir);
         let bytes = std::fs::read(&path)?;
         let keep = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-        let file = OpenOptions::new().append(true).open(&path)?;
         if keep != bytes.len() {
-            file.set_len(keep as u64)?;
+            // Cut the torn tail. Truncating needs plain write access: on Windows a handle
+            // opened append-only may not call SetEndOfFile (os error 5), so use a separate one.
+            let cutter = OpenOptions::new().write(true).open(&path)?;
+            cutter.set_len(keep as u64)?;
         }
+        let file = OpenOptions::new().append(true).open(&path)?;
         Ok(Journal {
             dir: dir.to_path_buf(),
             durable,

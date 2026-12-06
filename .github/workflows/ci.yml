@@ -17,7 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
   rar:
     # RAR needs the system libarchive; the default job above builds without it.
     strategy:
@@ -40,7 +40,15 @@ jobs:
           brew install libarchive pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
       - run: cargo clippy -p zs-stream -p zs-cli --all-targets --features zs-stream/rar,zs-cli/rar -- -D warnings
-      - run: cargo test -p zs-stream -p zs-cli --features zs-stream/rar,zs-cli/rar
+      - name: Show libarchive version and read a RAR4 fixture with bsdtar
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          pkg-config --modversion libarchive
+          "$(brew --prefix libarchive)/bin/bsdtar" --version
+          "$(brew --prefix libarchive)/bin/bsdtar" -tvf tests/fixtures/rar4_stored.rar
+          xxd tests/fixtures/rar4_stored.rar | head -3
+      - run: cargo test -p zs-stream -p zs-cli --features zs-stream/rar,zs-cli/rar --no-fail-fast
   msrv:
     # The declared rust-version in Cargo.toml must keep building.
     runs-on: ubuntu-latest
