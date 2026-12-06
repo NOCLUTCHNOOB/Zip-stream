@@ -125,8 +125,13 @@ fn rar4_stored_keeps_directories_files_and_unicode_names() {
         Some(&b"long fn\n"[..])
     );
     let keys: Vec<_> = t.keys().collect();
+    // macOS file systems list names back in decomposed form (NFD); both spellings are the
+    // same name, so accept either.
+    let nfc = "sub/üȵĩöḋè/file.txt";
+    let nfd = "sub/u\u{308}ȵi\u{303}o\u{308}d\u{307}e\u{300}/file.txt";
     let uni = t
-        .get("sub/üȵĩöḋè/file.txt")
+        .get(nfc)
+        .or_else(|| t.get(nfd))
         .unwrap_or_else(|| panic!("unicode entry missing; extracted: {keys:?}"));
     assert_eq!(uni.as_deref(), Some(&b"file\n"[..]));
     assert!(t.contains_key("sub/empty/"));
