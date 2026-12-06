@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-06)
 
-First complete version.
+First complete version. Verified by CI on Linux, macOS and Windows and by a 10-minute fuzz run
+of each of the eight fuzz targets.
+
+Known limits: RAR is behind the `rar` cargo feature (the release binaries are built without it);
+RAR4 larger than 16 MiB from a server without range support fails on libarchive 3.8.10+; no
+resume for 7z or RAR; benchmarks are loopback only.
 
 - Download and extract zip (entry-parallel, ranged), tar, tar.gz, tar.xz, tar.zst, gzip, xz and
   zstd (ordered parallel blocks, bounded memory), 7z (one unit per folder) and, with the
