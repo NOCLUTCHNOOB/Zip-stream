@@ -85,10 +85,24 @@ impl RangeSource for MemSource {
                 tokio::time::sleep(d).await;
             }
         }
-        let injected = self
-            .fail_first
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok();
+        // Compare-and-swap loop: `fetch_update` is deprecated on newer toolchains.
+        let injected = {
+            let mut n = self.fail_first.load(Ordering::SeqCst);
+            loop {
+                if n == 0 {
+                    break false;
+                }
+                match self.fail_first.compare_exchange_weak(
+                    n,
+                    n - 1,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => break true,
+                    Err(seen) => n = seen,
+                }
+            }
+        };
         if injected {
             return Err(Error::Network("injected failure".into()));
         }
