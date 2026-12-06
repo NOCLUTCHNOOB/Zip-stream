@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 15 (see the plan: RAR). Open: CI never ran; Windows/macOS untested; no resume journal for 7z; BCJ2 folders (buffered path) have no fixture; 7z needs range support.
+Part 16 (see the plan: hardening and release). Open: CI never ran (it must install libarchive for the `rar` job); Windows/macOS untested; no resume journal for 7z or RAR; BCJ2 folders (buffered path) have no fixture; 7z needs range support; libarchive runs in-process on untrusted RAR input (see docs/SECURITY.md).
 
 ## Part log
 
@@ -56,7 +56,6 @@ Part 15 (see the plan: RAR). Open: CI never ran; Windows/macOS untested; no resu
 ### Part 12: Mode C raw writer (not started)
 ### Part 13: Work-stealing (not started)
 ### Part 14: 7z (not started)
-### Part 15: RAR (not started)
 ### Part 16: Hardening and release (not started)
 
 ### Part 11: xz and block-parallel decoding
@@ -80,3 +79,9 @@ Part 15 (see the plan: RAR). Open: CI never ran; Windows/macOS untested; no resu
 - Done: `zs-stream/src/sevenz/{mod,remote_seek,plan,folder}.rs`, `extract_sevenz`, CLI routing (needs ranges), fixtures in `zs-testkit/src/sevenz.rs`, 11 integration tests + 4 unit tests + 1 CLI e2e. A real 7-Zip archive extracted by hand (BENCH).
 - Not done: resume journal for 7z, BCJ2 test fixture (the writer has no BCJ2 encoder), 7z over a server without ranges (clear error instead), PPMd/AES decode paths beyond detection.
 - Gotchas: decode errors come back as `io::Error` wrapping the crate's error, so `folder.rs` maps `ChecksumVerificationFailed` to `Corrupt`; `From<NtTime> for SystemTime` panics on huge dates, so times are converted by hand; symlinks inside a folder still have to be read and discarded; `sevenz-rust2` default features are off (only bzip2, deflate, ppmd, aes256), so zstd/brotli/lz4 coders report `Unsupported`.
+
+### Part 15: RAR via libarchive (feature `rar`)
+- Done: `zs-stream/src/rar.rs` (`extract_rar`, `RewindHead` Read+Seek shim, error mapping, limits via `Meter`/`LimitTracker`, symlink/hard-link/file-copy skipping), `rar_scan.rs` (header walker), CLI routing + `rar` feature + feature-off message, `zs-testkit::rar::rar5_stored`, 10 real fixtures with provenance, 16 integration tests + 11 unit tests (feature on) + 1 CLI e2e (feature on) and the feature-off message test, README, `docs/SECURITY.md` (libarchive CVE tracking), DECISIONS, CONTRACTS.
+- Exit gate: `cargo test -p zs-stream --features rar` passes on Linux (libarchive 3.7.2).
+- Not done: resume, multi-volume, encrypted (refused with a clear error), Windows/macOS, a RAR job in CI, running libarchive in a sandboxed helper process, a real-world multi-GB RAR.
+- Gotchas: libarchive 3.7.2 segfaults on RAR4 unicode names in the `C` locale (worked around by `ensure_utf8_locale`, call it early); compress-tools' `ArchiveIterator` needs `Read + Seek` and seeks to 0 once; hard links look like empty files in `stat` (hence the header scan); an archive cut between entries is reported as success by libarchive (hence the end-block check); libarchive 3.7.2 says "RAR solid archive support unavailable" for the RAR4 solid fixture (mapped to `Unsupported`); RAR5 file blocks must carry the data-size field even for directories (the test writer does); `compress-tools` default features are Windows-only, so they are off; its `stat` fields are `u16` on macOS (`mode_bits` helper).

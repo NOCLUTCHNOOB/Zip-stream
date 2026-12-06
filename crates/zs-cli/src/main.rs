@@ -28,6 +28,10 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    // libarchive needs a UTF-8 locale for RAR names; set it before any thread exists.
+    #[cfg(feature = "rar")]
+    zs_stream::rar::ensure_utf8_locale();
+
     let connections = match &cli.cmd {
         Command::Extract(a) => a.connections.fixed_or(cli::AUTO_MAX).clamp(1, 256),
         Command::Get(a) => a.connections.fixed_or(8).clamp(1, 256),

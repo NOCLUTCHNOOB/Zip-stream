@@ -74,19 +74,14 @@ fn container_name(c: Container) -> &'static str {
 }
 
 fn unsupported(c: Container) -> Error {
-    let planned = match c {
-        Container::Rar4 | Container::Rar5 => "Part 15",
-        Container::Gzip
-        | Container::Zstd
-        | Container::SevenZ
-        | Container::Xz
-        | Container::Tar
-        | Container::Bzip2
-        | Container::Raw
-        | Container::Zip => "no plan yet",
-    };
+    if matches!(c, Container::Rar4 | Container::Rar5) {
+        // Reached only when the `rar` feature is off: with it, RAR is routed to its extractor.
+        return Error::Unsupported(
+            "built without RAR support (rebuild with --features rar)".into(),
+        );
+    }
     Error::Unsupported(format!(
-        "{} archives are not supported yet (planned in {planned})",
+        "{} archives are not supported yet (no plan yet)",
         container_name(c)
     ))
 }
@@ -244,6 +239,11 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
                 "this is not a supported archive; to just download it, use `zipstream get`".into(),
             ))
         }
+        // RAR: one sequential stream through libarchive (feature `rar`).
+        #[cfg(feature = "rar")]
+        (outcome, Container::Rar4 | Container::Rar5) => {
+            zs_stream::rar::extract_rar(outcome, opts).await
+        }
         (_, other) => return Err(unsupported(other)),
     };
     progress.finish();
@@ -369,10 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_names_the_part() {
+    fn unsupported_containers_say_why() {
         let e = unsupported(Container::Rar5).to_string();
         assert!(
-            e.contains("not supported yet") && e.contains("Part 15"),
+            e.contains("built without RAR support") && e.contains("--features rar"),
+            "{e}"
+        );
+        let e = unsupported(Container::Bzip2).to_string();
+        assert!(
+            e.contains("bzip2") && e.contains("not supported yet"),
             "{e}"
         );
     }

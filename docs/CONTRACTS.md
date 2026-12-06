@@ -214,3 +214,15 @@ pub struct Meter;  // produced(n, entry_so_far) -> Result<()>: ratio, entry/tota
 // zs-testkit::fixtures: tar(&[TarItem]), tar_gz, tar_zst, tar_raw_name(name, data), gzip, zstd_bytes, gzip_zeros(n), zip_streamed(entries, deflate); enum TarItem { File(&str, Vec<u8>), Dir(&str), Symlink(&str, &str) }
 ```
 CLI routing: ranged zip -> Mode A; unranged zip, gzip, zstd, tar -> `extract_stream`; everything else "not supported yet (planned in Part N)".
+
+## Added in Part 15 (zs-stream feature `rar`, zs-testkit)
+
+```rust
+// zs-stream, only with `--features rar`
+pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<ExtractReport>;  // Container::Rar4 | Rar5; sequential; no resume
+pub mod rar { fn ensure_utf8_locale(); fn extract_rar_blocking<R: Read>(r: R, ctx: &mut RarCtx) -> Result<RarReport>; fn is_volume(head: &[u8]) -> bool; struct RewindHead<R>; }
+pub mod rar_scan { struct Scan; struct Shared { pending, encrypted, ended, lost }; struct HeaderInfo { name, redirect } }
+// zs-testkit::rar: rar5_stored(&[RarItem]) -> Vec<u8>;  enum RarItem { File(&str, &[u8]), Dir(&str) }
+```
+CLI: `--features rar` on zs-cli routes `Container::Rar4/Rar5` to `extract_rar`; without it the message is `built without RAR support (rebuild with --features rar)`.
+Errors: encrypted -> `Unsupported("encrypted")`, multi-volume -> `Unsupported`, truncated/other libarchive failures -> `Corrupt`, names -> `UnsafePath`.

@@ -352,13 +352,26 @@ async fn failures_have_clear_messages_and_exit_codes() {
     assert_eq!(tree(&dest), expected(&files));
     assert_eq!(s.requests_for("/f.zip").len(), 1);
 
-    // A container that is not implemented yet (RAR 5).
+    // RAR in a build without the `rar` feature, and a container with no plan (bzip2).
+    #[cfg(not(feature = "rar"))]
     let s = serve(
         vec![b'R', b'a', b'r', b'!', 0x1A, 0x07, 0x01, 0x00],
         Behavior::default(),
     )
     .await;
+    #[cfg(not(feature = "rar"))]
     let o = zipstream(extract_args(&s, &tmp.path().join("x"), &[]), vec![]).await;
+    #[cfg(not(feature = "rar"))]
+    {
+        assert_eq!(o.status.code(), Some(1));
+        assert!(
+            stderr(&o).contains("built without RAR support (rebuild with --features rar)"),
+            "{}",
+            stderr(&o)
+        );
+    }
+    let s = serve(b"BZh91AY&SY".to_vec(), Behavior::default()).await;
+    let o = zipstream(extract_args(&s, &tmp.path().join("y"), &[]), vec![]).await;
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("not supported yet"), "{}", stderr(&o));
 
@@ -521,4 +534,40 @@ async fn sevenz_extracts_through_the_cli_and_needs_ranges() {
     let o = zipstream(extract_args(&s, &tmp.path().join("n"), &[]), vec![]).await;
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("range"), "{}", stderr(&o));
+}
+
+#[cfg(feature = "rar")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rar_extracts_through_the_cli_and_refuses_unsafe_names() {
+    use zs_testkit::rar::{rar5_stored, RarItem};
+    let a = pseudo_random(4, 700_000);
+    let rar = rar5_stored(&[
+        RarItem::Dir("d"),
+        RarItem::File("d/a.bin", &a),
+        RarItem::File("hello.txt", b"hi\n"),
+    ]);
+    let s = serve(rar, Behavior::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("o");
+    let o = zipstream(
+        extract_args(&s, &dest, &["--block-size", "65536", "--window", "1048576"]),
+        vec![],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let t = tree(&dest);
+    assert_eq!(t["d/a.bin"], a);
+    assert_eq!(t["hello.txt"], b"hi\n");
+    assert!(
+        s.requests_for("/f.zip").len() > 2,
+        "{} requests",
+        s.requests_for("/f.zip").len()
+    );
+
+    let bad = rar5_stored(&[RarItem::File("../escape.txt", b"x")]);
+    let s = serve(bad, Behavior::default()).await;
+    let dest = tmp.path().join("p");
+    let o = zipstream(extract_args(&s, &dest, &[]), vec![]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!tmp.path().join("escape.txt").exists());
 }
