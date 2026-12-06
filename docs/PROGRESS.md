@@ -3,7 +3,7 @@
 Read first every session. Update at the end of every session.
 
 ## Next step
-Part 16 (see the plan: hardening and release). Open: CI never ran (it must install libarchive for the `rar` job); Windows/macOS untested; no resume journal for 7z or RAR; BCJ2 folders (buffered path) have no fixture; 7z needs range support; libarchive runs in-process on untrusted RAR input (see docs/SECURITY.md).
+Part 17 if the plan has one (release packaging); otherwise tag v0.1.0 after CI is green once. Open: CI never ran (it must install libarchive for the `rar` job); Windows/macOS untested; no resume journal for 7z or RAR; BCJ2 folders (buffered path) have no fixture; 7z needs range support; libarchive runs in-process on untrusted RAR input (see docs/SECURITY.md).
 
 ## Part log
 
@@ -85,3 +85,8 @@ Part 16 (see the plan: hardening and release). Open: CI never ran (it must insta
 - Exit gate: `cargo test -p zs-stream --features rar` passes on Linux (libarchive 3.7.2).
 - Not done: resume, multi-volume, encrypted (refused with a clear error), Windows/macOS, a RAR job in CI, running libarchive in a sandboxed helper process, a real-world multi-GB RAR.
 - Gotchas: libarchive 3.7.2 segfaults on RAR4 unicode names in the `C` locale (worked around by `ensure_utf8_locale`, call it early); compress-tools' `ArchiveIterator` needs `Read + Seek` and seeks to 0 once; hard links look like empty files in `stat` (hence the header scan); an archive cut between entries is reported as success by libarchive (hence the end-block check); libarchive 3.7.2 says "RAR solid archive support unavailable" for the RAR4 solid fixture (mapped to `Unsupported`); RAR5 file blocks must carry the data-size field even for directories (the test writer does); `compress-tools` default features are Windows-only, so they are off; its `stat` fields are `u16` on macOS (`mode_bits` helper).
+
+### Part 16: hardening and release prep
+- Done: security suite (`zs-cli/tests/security.rs`), network hostility tests (`zs-net/tests/hostile.rs`; found and fixed: a 206 with a changed ETag was accepted), cap-std confined `DestRoot` + race test, mutation robustness test (`zs-cli/tests/robust.rs`), libFuzzer targets in `fuzz/` (excluded from the workspace; type-checked only, nightly toolchain unavailable here), `deny.toml` (passes), CI: MSRV (rust-version 1.97), deny, audit, nightly fuzz, release workflow, `[profile.release]`, README, ARCHITECTURE, SECURITY, BENCH table, CHANGELOG, TRACEABILITY.
+- Not done: fuzz targets never actually run; CI never ran; Windows/macOS untested; real-host 200 MB gate; entry-count limit through the CLI; resume for 7z/RAR; sandboxed libarchive helper; the plan's idea of a CLI flag for limits.
+- Gotchas: cap-std `Dir` ops take paths relative to the root; `EntryWriter::path()` is informational only; fuzz crate has its own `[workspace]`; `cargo deny` needs `allow-wildcard-paths`; `.zipstream` journal dir stays in dest after a failed tar run (tests ignore it).

@@ -1,0 +1,76 @@
+[package]
+name = "zipstream-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+zs-core = { path = "../crates/zs-core" }
+zs-sink = { path = "../crates/zs-sink" }
+zs-zip = { path = "../crates/zs-zip" }
+zs-stream = { path = "../crates/zs-stream" }
+zs-testkit = { path = "../crates/zs-testkit" }
+
+[workspace]
+
+[[bin]]
+name = "find_eocd"
+path = "fuzz_targets/find_eocd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_central"
+path = "fuzz_targets/parse_central.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read_local_header"
+path = "fuzz_targets/read_local_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize_entry_path"
+path = "fuzz_targets/sanitize_entry_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sniff"
+path = "fuzz_targets/sniff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xz_index"
+path = "fuzz_targets/xz_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_table"
+path = "fuzz_targets/zstd_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sevenz_plan"
+path = "fuzz_targets/sevenz_plan.rs"
+test = false
+doc = false
+bench = false
+

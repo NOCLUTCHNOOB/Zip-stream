@@ -1,6 +1,24 @@
 # ZipStream
 
-Zero-staging download and extract.
+Download and extract a remote archive **without ever storing the archive**. Peak disk use is
+the extracted tree (1x), not archive plus tree (2x), and there are no `.part` files.
+
+```
+zipstream extract https://example.com/big.zip ./out          # zip: parallel, ranged
+zipstream extract https://example.com/src.tar.zst ./out      # tar family: ordered parallel blocks
+zipstream extract https://example.com/data.7z ./out          # 7z (needs range support)
+zipstream get https://example.com/disk.iso                   # one file, many connections
+zipstream probe https://example.com/big.zip                  # what is it, how big, no extraction
+```
+
+Supported: zip (incl. zip64), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
+the optional `rar` feature. Servers without range support work too (one stream, still 1x disk).
+
+Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,
+`--restart` (ignore an earlier interrupted run), `--no-space-check`. An interrupted zip or tar
+run resumes where it stopped. Never created: symlinks, hard links, files outside the target,
+setuid bits. See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/BENCH.md`, and
+`docs/TRACEABILITY.md` for what is tested and what is not.
 
 ## Build requirements
 

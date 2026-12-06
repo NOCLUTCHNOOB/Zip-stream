@@ -87,3 +87,9 @@
 | 2026-12-05 | 15 | zs-testkit gains `crc32fast`; workspace gains `compress-tools` | Writer needs CRC32; shared version |
 | 2026-12-05 | 15 | `zs-cli` `unsupported(Rar*)` now says "built without RAR support (rebuild with --features rar)"; other containers say "not supported yet (no plan yet)" | Plan; e2e and unit tests updated |
 | 2026-12-05 | 15 | libarchive error text is classified by keyword: passphrase/password/encrypt -> `Unsupported("encrypted")`; volume/split -> multi-volume `Unsupported`; unsupported/unavailable -> `Unsupported`; else `Corrupt` | libarchive offers no error codes for these |
+| 2026-12-06 | 16 | `HttpSource` returns `RemoteChanged` for a 206 whose ETag differs from the probed identity | Servers ignoring If-Range would otherwise let us mix two versions of the file |
+| 2026-12-06 | 16 | `DestRoot` uses `cap-std` (new workspace dep, `filetime` dropped); mtime/mode set through the open file handle | Kernel-enforced confinement; closes the check/use race |
+| 2026-12-06 | 16 | `fuzz/` is a separate workspace (`exclude` in the root); stable `robust.rs` test mirrors its targets | libFuzzer needs nightly; keep stable CI green |
+| 2026-12-06 | 16 | `rust-version = "1.97"` (the version it was built with, not a measured minimum); `[profile.release]` lto=thin, codegen-units=1, panic=unwind | Writers clean up on drop, so unwind is kept |
+| 2026-12-06 | 16 | `deny.toml`: wildcards denied except path deps; `unrar` banned; `pin-project-lite` bumped (0.2.18 was yanked) | Plan; supply chain |
+| 2026-12-06 | 16 | zs-cli dev-dep `tar`; zs-testkit unchanged | Hard-link tar fixture in the security suite |

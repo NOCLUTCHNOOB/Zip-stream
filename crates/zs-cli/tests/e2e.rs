@@ -571,3 +571,54 @@ async fn rar_extracts_through_the_cli_and_refuses_unsafe_names() {
     assert_eq!(o.status.code(), Some(1));
     assert!(!tmp.path().join("escape.txt").exists());
 }
+
+/// Final table for BENCH.md: `--connections` 1, 4, 8 and auto against a per-connection
+/// throttled server (2 MiB/s per connection, 16 MiB tar.gz).
+/// `cargo test --release -p zs-cli --test e2e -- --ignored --nocapture connections_table`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark"]
+async fn connections_table() {
+    use zs_testkit::fixtures::{tar_gz, TarItem};
+    let data = pseudo_random(9, 16 * 1024 * 1024);
+    let archive = tar_gz(&[TarItem::File("big.bin", data.clone())]);
+    let s = TestServer::start().await;
+    s.add_file(
+        "/f.zip",
+        archive,
+        Behavior {
+            throttle_bps: Some(2 * 1024 * 1024),
+            ..Behavior::default()
+        },
+    );
+    println!("| connections | time | requests |\n|---|---|---|");
+    for c in ["1", "4", "8", "auto"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("o");
+        let before = s.requests_for("/f.zip").len();
+        let t = std::time::Instant::now();
+        let o = zipstream(
+            extract_args(
+                &s,
+                &dest,
+                &[
+                    "--connections",
+                    c,
+                    "--block-size",
+                    "1MiB",
+                    "--window",
+                    "16MiB",
+                ],
+            ),
+            vec![],
+        )
+        .await;
+        let took = t.elapsed();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(tree(&dest)["big.bin"], data);
+        println!(
+            "| {c} | {:.2} s | {} |",
+            took.as_secs_f64(),
+            s.requests_for("/f.zip").len() - before
+        );
+    }
+}

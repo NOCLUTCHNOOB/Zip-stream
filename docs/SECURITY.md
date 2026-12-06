@@ -32,6 +32,33 @@ catch that. Things to know and do:
 - `unrar` (the crate) is deliberately not used: it needs the archive as a file on disk,
   which breaks the one-times-disk rule.
 
-## Not covered yet
-- Time-of-check/time-of-use races on the destination directory (symlinks swapped in by
-  another process while extracting) are Part 16.
+## Destination confinement (Part 16)
+`DestRoot` holds a `cap_std::fs::Dir` on the destination. Directories and files are created,
+chmod-ed, timestamped and removed through it, so the kernel keeps every operation inside the
+root even if another process swaps a directory for a symlink between our check and our use
+(test `swapping_a_directory_for_a_symlink_never_writes_outside`). Our own check still runs
+first, for a clear error and because it also refuses symlinks that would stay inside the root.
+Setuid, setgid and sticky bits are never applied.
+
+## Hostile servers
+`HttpSource` rejects: a 200 answer to a range request, a Content-Range that is not the slice
+asked for, a body longer or shorter than announced, a changed total size, a changed ETag on a
+206, and any `Content-Encoding`. Stalled and drip-feeding connections hit the stall timeout.
+Tests: `crates/zs-net/tests/hostile.rs`.
+
+## Verification
+- `crates/zs-cli/tests/security.rs`: hostile zip/tar/7z archives (traversal in every spelling,
+  links, size and header lies, overlapping entries, duplicates, case collisions, bombs) run
+  through the binary; the parent directory is snapshotted before and after, and peak memory is
+  checked on Linux.
+- `crates/zs-cli/tests/robust.rs`: mutation fuzzing of every parser on stable.
+- `fuzz/`: libFuzzer targets (nightly toolchain), run nightly by CI. They have not been run in
+  the development sandbox (no nightly toolchain there); only type-checked.
+- `cargo deny` (licences, advisories, bans, sources) and `cargo audit` run in CI.
+
+## Known limits
+- No entry-count limit test through the CLI (covered by library tests in zs-zip and zs-stream);
+  the CLI has no flags for the limits yet.
+- Deflate cannot exceed about 1032:1, below the ratio limit (2000), so gzip/zip bombs are
+  bounded by streaming and the total-size limit, not by the ratio check.
+- Windows and macOS: the suite is written to run there, but has not been run there.

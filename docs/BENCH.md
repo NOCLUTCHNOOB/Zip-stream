@@ -90,3 +90,18 @@ Server: 2 MiB/s per connection, 8 workers.
 (made by 7-Zip itself, one solid folder, LZMA2): 1290 files, 9.9 MB unpacked, 1.17 s wall,
 1 data request after the header, every file CRC-checked. Non-solid fan-out is only measured
 on synthetic archives (tests: at most folders + 4 requests for 40 folders).
+
+## Part 16: connections table (loopback, release build, 2 MiB/s per connection)
+
+16 MiB tar.gz of incompressible data, 1 MiB blocks, 16 MiB window
+(`cargo test --release -p zs-cli --test e2e -- --ignored --nocapture connections_table`):
+
+| connections | time | requests |
+|---|---|---|
+| 1 | 9.28 s | 18 |
+| 4 | 2.35 s | 18 |
+| 8 | 1.20 s | 18 |
+| auto | 2.35 s | 18 |
+
+`auto` took as long as 4 fixed connections on this short (16-block) run (it ramps up from few
+channels), so a fixed 8 is faster here; it should pay off on longer transfers (not measured). Loopback with a per-connection throttle: not a real network.

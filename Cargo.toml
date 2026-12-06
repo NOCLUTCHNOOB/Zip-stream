@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = [
     "crates/zs-core",
     "crates/zs-net",
@@ -17,6 +18,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+rust-version = "1.97"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -49,3 +51,9 @@ zs-zip = { path = "crates/zs-zip" }
 zs-stream = { path = "crates/zs-stream" }
 zs-raw = { path = "crates/zs-raw" }
 zs-testkit = { path = "crates/zs-testkit" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Keep unwinding: writers delete partial files when they are dropped during a panic.
+panic = "unwind"

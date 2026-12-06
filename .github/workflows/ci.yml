@@ -41,3 +41,27 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
       - run: cargo clippy -p zs-stream -p zs-cli --all-targets --features zs-stream/rar,zs-cli/rar -- -D warnings
       - run: cargo test -p zs-stream -p zs-cli --features zs-stream/rar,zs-cli/rar
+  msrv:
+    # The declared rust-version in Cargo.toml must keep building.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

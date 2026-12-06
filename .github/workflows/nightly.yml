@@ -1,0 +1,35 @@
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [find_eocd, parse_central, read_local_header, sanitize_entry_path, sniff, xz_index, zstd_table, sevenz_plan]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - name: Seed corpus from the fixtures
+        run: FUZZ_SEED_DIR=fuzz/corpus cargo test -p zs-cli --test robust -- --ignored write_fuzz_seeds
+      - name: Fuzz for 10 minutes (any crash, or an allocation over 256 MiB, fails the job)
+        run: cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=1024 -malloc_limit_mb=256
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+  slow-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --release -- --include-ignored
