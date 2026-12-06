@@ -2394,6 +2394,7 @@ dependencies = [
  "crc32fast",
  "indicatif",
  "reqwest",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-util",

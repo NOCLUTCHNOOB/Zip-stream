@@ -34,6 +34,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 [dev-dependencies]
 assert_cmd = "2"
 crc32fast.workspace = true
+tar.workspace = true
 tempfile = "3"
 zs-testkit.workspace = true
 # Enables the ZIPSTREAM_TEST_* environment hooks in the binary the tests run.
