@@ -114,3 +114,11 @@ Rust 1.97 and libarchive 3.7.2.
   fail on libarchive 3.8.10+ with an `Unsupported` error that says so; RAR5 and libarchive
   <= 3.8.9 are unaffected. A proper fix is a random-access source (range reads) for RAR4;
   not done. Verified by building libarchive 3.8.9 and 3.8.11 locally.
+
+## Progress counts bytes as they are read (0.1.3)
+
+`BytesFetched` used to be sent when a whole unit (a zip batch or entry, a 7z folder) finished.
+For archives with a few very large entries the bar sat near zero and then jumped, so speed and
+ETA were wrong. Units now wrap their reader in a counter that reports every 256 KiB, and send
+only the not-yet-counted remainder when the unit finishes, so the total stays exact. The same
+wrapper pattern is used for 7z folders. Real throughput is unchanged by this fix.

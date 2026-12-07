@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 (2026-12-07)
+
+- Progress: the speed, ETA and byte counter now move while large zip entries and 7z folders
+  download. Before, a big entry was counted only when it finished, so an archive with a few
+  huge files showed a tiny, wrong speed (for example 0.6 MiB/s at 140/143 entries) and a
+  misleading ETA even while the link was running at full speed.
+
 ## 0.1.2 (2026-12-07)
 
 - Windows: the release is now a setup wizard (`ZipStream-Setup-<version>.exe`) instead of a

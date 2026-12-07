@@ -4,6 +4,7 @@
 
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use zs_core::{ByteRange, Config, Error, ProgressEvent, ProgressSink, Result};
 use zs_sink::{DestRoot, Journal, JournalEntry, OpenMode, RelPath};
@@ -85,6 +86,55 @@ pub fn memory_plan(cfg: &Config, units: usize) -> MemoryPlan {
 pub fn peak_unit_buffered_bytes(cfg: &Config, units: usize) -> u64 {
     let p = memory_plan(cfg, units);
     p.concurrency as u64 * p.window_blocks as u64 * cfg.block_size
+}
+
+/// Reports the bytes read from the archive as they arrive, so progress (and the speed and ETA
+/// computed from it) follows a large entry while it downloads instead of jumping when it ends.
+pub struct CountedRead<R> {
+    inner: R,
+    sink: Arc<dyn ProgressSink>,
+    counted: Arc<AtomicU64>,
+    pending: u64,
+}
+
+/// Bytes accumulated before an event is sent; keeps the event rate low at high speeds.
+const REPORT_EVERY: u64 = 256 * 1024;
+
+impl<R> CountedRead<R> {
+    pub fn new(inner: R, sink: Arc<dyn ProgressSink>, counted: Arc<AtomicU64>) -> Self {
+        CountedRead {
+            inner,
+            sink,
+            counted,
+            pending: 0,
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending > 0 {
+            self.counted.fetch_add(self.pending, Ordering::Relaxed);
+            self.sink
+                .on_event(ProgressEvent::BytesFetched(self.pending));
+            self.pending = 0;
+        }
+    }
+}
+
+impl<R: Read> Read for CountedRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.pending += n as u64;
+        if self.pending >= REPORT_EVERY {
+            self.flush();
+        }
+        Ok(n)
+    }
+}
+
+impl<R> Drop for CountedRead<R> {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 fn skip<R: Read>(stream: &mut R, n: u64) -> Result<()> {

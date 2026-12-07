@@ -6,12 +6,13 @@ pub mod folder;
 pub mod plan;
 pub mod remote_seek;
 
+use std::cell::Cell;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinSet;
-use zs_core::{Error, ProgressEvent, RangeSource, Result};
+use zs_core::{Error, ProgressEvent, ProgressSink, RangeSource, Result};
 use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
 use zs_sink::{ensure_space, DestRoot, OpenMode};
 use zs_zip::units::memory_plan;
@@ -160,15 +161,58 @@ pub async fn extract_sevenz(
     }
 }
 
-fn decode_folder<R: Read>(
-    folder: &FolderPlan,
-    mut pack: R,
-    ctx: &FolderCtx<'_>,
-) -> Result<(u64, u64)> {
+/// Counts bytes as they are read and reports them in chunks, so a big folder moves the
+/// progress bar while it downloads instead of only when it finishes.
+struct Counted<'a, R> {
+    inner: R,
+    sink: &'a dyn ProgressSink,
+    counted: &'a Cell<u64>,
+    pending: u64,
+}
+
+const REPORT_EVERY: u64 = 256 * 1024;
+
+impl<R> Counted<'_, R> {
+    fn flush(&mut self) {
+        if self.pending > 0 {
+            self.counted.set(self.counted.get() + self.pending);
+            self.sink
+                .on_event(ProgressEvent::BytesFetched(self.pending));
+            self.pending = 0;
+        }
+    }
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.pending += n as u64;
+        if self.pending >= REPORT_EVERY {
+            self.flush();
+        }
+        Ok(n)
+    }
+}
+
+impl<R> Drop for Counted<'_, R> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+fn decode_folder<R: Read>(folder: &FolderPlan, pack: R, ctx: &FolderCtx<'_>) -> Result<(u64, u64)> {
+    let counted = Cell::new(0u64);
+    let mut pack = Counted {
+        inner: pack,
+        sink: ctx.progress,
+        counted: &counted,
+        pending: 0,
+    };
     let out = if folder.random_access {
         let mut data = Vec::new();
         pack.read_to_end(&mut data)
             .map_err(zs_zip::decode::io_to_error)?;
+        drop(pack);
         run_folder(
             folder,
             &mut Buffered::new(data, folder.pack_range.start),
@@ -181,7 +225,10 @@ fn decode_folder<R: Read>(
             ctx,
         )?
     };
-    ctx.progress
-        .on_event(ProgressEvent::BytesFetched(folder.pack_range.len()));
+    // Whatever the decoder never pulled through the reader still counts as fetched.
+    let rest = folder.pack_range.len().saturating_sub(counted.get());
+    if rest > 0 {
+        ctx.progress.on_event(ProgressEvent::BytesFetched(rest));
+    }
     Ok(out)
 }

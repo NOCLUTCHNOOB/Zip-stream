@@ -20,7 +20,7 @@ use zs_sink::{
 
 use crate::plan::{EntryKind, Method, ZipEntryPlan, ZipPlan};
 use crate::resume::{data_entries, header_for, plan_with_resume};
-use crate::units::{make_units, memory_plan, run_unit, UnitCtx};
+use crate::units::{make_units, memory_plan, run_unit, CountedRead, UnitCtx};
 
 pub struct ExtractOptions {
     pub cfg: Config,
@@ -367,6 +367,8 @@ pub async fn extract_zip(
         let abort = abort.clone();
         set.spawn(async move {
             let fetched = unit.range.len();
+            let counted = Arc::new(AtomicU64::new(0));
+            let counted_in = counted.clone();
             let out = tokio::task::spawn_blocking(move || {
                 let ctx = UnitCtx {
                     root: &root,
@@ -375,12 +377,22 @@ pub async fn extract_zip(
                     journal: journal.as_deref(),
                     abort_after: abort.as_ref().map(|(c, n)| (c.as_ref(), *n)),
                 };
-                run_unit(reader.into_blocking_read(handle), &unit, &ctx).map(|r| (r, progress))
+                // Bytes are reported as they are read, not when the whole unit ends.
+                let stream = CountedRead::new(
+                    reader.into_blocking_read(handle),
+                    progress.clone(),
+                    counted_in,
+                );
+                run_unit(stream, &unit, &ctx).map(|r| (r, progress))
             })
             .await
             .map_err(join_error)??;
             let ((files, bytes), progress) = out;
-            progress.on_event(ProgressEvent::BytesFetched(fetched));
+            // Whatever of the unit's range was never read (gaps, a trailing descriptor).
+            let rest = fetched.saturating_sub(counted.load(Ordering::Relaxed));
+            if rest > 0 {
+                progress.on_event(ProgressEvent::BytesFetched(rest));
+            }
             Ok((files, bytes))
         });
     }
@@ -524,6 +536,54 @@ mod tests {
     ) -> Result<ExtractReport> {
         let plan = plan_zip(&*src, &cfg).await?;
         extract_zip(src, plan, opts(dest, cfg, Arc::new(Collect::default()))).await
+    }
+
+    impl Collect {
+        fn fetched(&self) -> Vec<u64> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    ProgressEvent::BytesFetched(n) => Some(*n),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_entry_reports_its_bytes_while_it_downloads() {
+        // One 12 MiB stored entry is a single unit. Counted only at its end, progress would
+        // sit at zero for the whole download and the speed/ETA would be wrong.
+        let big = pseudo_random(7, 12 * 1024 * 1024);
+        let zip = zip_stored(&[
+            ("big.bin", big.clone()),
+            ("small.txt", compressible(1, 3_000)),
+        ]);
+        let (_s, src) = serve(zip, Behavior::default()).await;
+        let cfg = Config {
+            block_size: 256 * 1024,
+            window_bytes: 4 * 1024 * 1024,
+            connections: 2,
+            ..Config::default()
+        };
+        let plan = plan_zip(&*src, &cfg).await.unwrap();
+        let span_total: u64 = plan.entries.iter().map(|e| e.span.len()).sum();
+        let progress = Arc::new(Collect::default());
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("o");
+        extract_zip(src, plan, opts(&dest, cfg, progress.clone()))
+            .await
+            .unwrap();
+        let events = progress.fetched();
+        assert!(
+            events.len() >= 20,
+            "big entry should report in many steps, got {events:?}"
+        );
+        assert!(events.iter().all(|n| *n <= 1024 * 1024), "{events:?}");
+        assert_eq!(events.iter().sum::<u64>(), span_total, "no double counting");
+        assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), big);
     }
 
     fn three() -> Files {

@@ -1,5 +1,5 @@
 ; Inno Setup script for the ZipStream Windows installer.
-; Build with:  ISCC.exe /DMyAppVersion=0.1.2 installer\zipstream.iss
+; Build with:  ISCC.exe /DMyAppVersion=0.1.3 installer\zipstream.iss
 ; The compiled setup lands in installer\Output\.
 
 #ifndef MyAppVersion
