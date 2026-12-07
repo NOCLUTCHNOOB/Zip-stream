@@ -38,16 +38,23 @@ pub fn single_file_name(url: &reqwest::Url, container: Container) -> String {
         .and_then(|mut s| s.next_back())
         .map(percent_decode)
         .unwrap_or_default();
+    single_name(&seg, container)
+}
+
+/// The same rule for a file name that is not part of a URL. The suffix may be in any case.
+pub fn single_name(file_name: &str, container: Container) -> String {
     let suffixes: &[&str] = match container {
         Container::Gzip => &[".gz"],
         Container::Zstd => &[".zst", ".zstd"],
         Container::Xz => &[".xz"],
         _ => &[],
     };
-    let mut name = seg.as_str();
+    let mut name = file_name;
     for s in suffixes {
-        if let Some(stem) = name.strip_suffix(s) {
-            name = stem;
+        let cut = name.len().checked_sub(s.len());
+        let tail = cut.and_then(|c| name.get(c..));
+        if tail.is_some_and(|t| t.eq_ignore_ascii_case(s)) {
+            name = &name[..name.len() - s.len()];
             break;
         }
     }

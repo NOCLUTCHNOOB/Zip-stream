@@ -1,5 +1,7 @@
 //! URLs and names as front ends show them.
 
+use std::path::PathBuf;
+
 use reqwest::Url;
 use zs_core::{Container, Error, Result};
 
@@ -43,6 +45,31 @@ pub fn parse_url(s: &str) -> Result<Url> {
         other => Err(Error::Unsupported(format!(
             "unsupported URL scheme: {other}"
         ))),
+    }
+}
+
+/// What a user typed or dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Link(Url),
+    /// An existing file or folder on this computer.
+    Path(PathBuf),
+}
+
+/// Anything with `://` is a link; everything else must be a path that exists.
+pub fn parse_input(s: &str) -> Result<Input> {
+    if s.contains("://") {
+        return parse_url(s).map(Input::Link);
+    }
+    let path = PathBuf::from(s);
+    // `metadata`, not `exists`, so that "permission denied" is not reported as "no such file".
+    match std::fs::metadata(&path) {
+        Ok(_) => Ok(Input::Path(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no such file: {s} (links must start with http:// or https://)"),
+        ))),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -99,6 +126,17 @@ mod tests {
         assert_eq!(n("http://h/a/b/file.iso?x=1"), "file.iso");
         assert_eq!(n("http://h/a/b/"), "b");
         assert_eq!(n("http://h/"), "download");
+    }
+
+    #[test]
+    fn links_and_paths_are_told_apart() {
+        assert!(matches!(parse_input("https://x/a.zip"), Ok(Input::Link(_))));
+        assert!(parse_input("ftp://x/a.zip").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().to_string_lossy().into_owned();
+        assert_eq!(parse_input(&s).unwrap(), Input::Path(dir.path().into()));
+        let e = parse_input("example.com/a.zip").unwrap_err().to_string();
+        assert!(e.contains("no such file") && e.contains("https://"), "{e}");
     }
 
     #[test]

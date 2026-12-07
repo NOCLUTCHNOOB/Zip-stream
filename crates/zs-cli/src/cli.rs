@@ -9,7 +9,7 @@ use zs_engine::Connections;
 #[command(
     name = "zipstream",
     version,
-    about = "Extract remote archives while downloading them, without ever storing the archive"
+    about = "Extract archives: from a link while it downloads, or from this computer"
 )]
 pub struct Cli {
     /// More logging: -v info, -vv debug.
@@ -21,17 +21,20 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Download and extract an archive straight into a directory.
+    /// Extract an archive from a link or from this computer straight into a directory.
     Extract(ExtractArgs),
     /// Download one file with many connections, writing straight to its final place.
     Get(GetArgs),
-    /// Show what a URL is (container, size, entries) without extracting.
+    /// Show what a link or file is (container, size, entries) without extracting.
     Probe(ProbeArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct ExtractArgs {
-    pub url: String,
+    /// A link (http/https), an archive on this computer, or a folder: every archive directly
+    /// inside it is extracted into its own folder under DEST.
+    #[arg(value_name = "SOURCE")]
+    pub source: String,
     pub dest: PathBuf,
     /// `auto` (default) adapts up to 16 connections for streamed archives (tar, gz, xz, zst);
     /// zip with ranges and `get` use 8 unless a number is given.
@@ -44,7 +47,7 @@ pub struct ExtractArgs {
     /// Threads for block-parallel xz / seekable zstd decoding (default: CPUs, at most 4).
     #[arg(long)]
     pub decode_threads: Option<usize>,
-    /// Ignore an earlier interrupted run and extract everything again (files are overwritten).
+    /// Start over: extract everything again, overwriting existing files with the same names.
     #[arg(long)]
     pub restart: bool,
     /// Re-hash files from an earlier run before skipping them.
@@ -102,7 +105,9 @@ fn parse_crc(s: &str) -> Result<u32, String> {
 
 #[derive(Args, Debug)]
 pub struct ProbeArgs {
-    pub url: String,
+    /// A link (http/https) or an archive on this computer.
+    #[arg(value_name = "SOURCE")]
+    pub source: String,
     #[arg(long)]
     pub no_proxy: bool,
 }

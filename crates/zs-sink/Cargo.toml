@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 crc32fast.workspace = true
+same-file.workspace = true
 cap-std.workspace = true
 fs4 = "1.1.1"
 serde.workspace = true

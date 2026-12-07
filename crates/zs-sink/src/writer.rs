@@ -10,25 +10,30 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
 use zs_core::{Error, Result};
 
+use crate::journal::Journal;
 use crate::path::RelPath;
 
 #[derive(Clone, Debug)]
 pub struct SinkOptions {
     /// Reject a second entry whose name differs only by case (and exact duplicates).
     pub detect_case_collisions: bool,
+    /// A file that must never be overwritten: the local archive being extracted, which a
+    /// resumed or restarted run could otherwise truncate while reading it.
+    pub protect: Option<PathBuf>,
 }
 
 impl Default for SinkOptions {
     fn default() -> Self {
         Self {
             detect_case_collisions: true,
+            protect: None,
         }
     }
 }
@@ -37,7 +42,10 @@ impl Default for SinkOptions {
 pub enum OpenMode {
     /// Fails if the file already exists.
     CreateNew,
-    /// Used only by resume: reuse and truncate an existing regular file.
+    /// Resuming: truncate a file the earlier run created (see `DestRoot::tracking`) or an
+    /// empty one; any other existing file makes this fail, as with `CreateNew`.
+    Resume,
+    /// The user asked to start over: truncate an existing regular file.
     Truncate,
 }
 
@@ -46,6 +54,11 @@ pub struct DestRoot {
     dir: Arc<Dir>,
     seen: Mutex<HashSet<String>>,
     opts: SinkOptions,
+    /// Where newly created files are recorded. Weak, so the journal's owner can still
+    /// close it while this root is alive.
+    journal: Weak<Journal>,
+    /// Files an earlier run created, which `OpenMode::Resume` may overwrite.
+    owned: HashSet<String>,
 }
 
 impl DestRoot {
@@ -59,7 +72,17 @@ impl DestRoot {
             dir: Arc::new(dir),
             seen: Mutex::new(HashSet::new()),
             opts,
+            journal: Weak::new(),
+            owned: HashSet::new(),
         })
+    }
+
+    /// Records every file created from now on in `journal`, and lets `OpenMode::Resume`
+    /// overwrite the files in `owned`.
+    pub fn tracking(mut self, journal: Option<&Arc<Journal>>, owned: HashSet<String>) -> Self {
+        self.journal = journal.map_or_else(Weak::new, Arc::downgrade);
+        self.owned = owned;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -111,6 +134,14 @@ impl DestRoot {
         Ok(path)
     }
 
+    /// Same file by identity (so also through a hard link or a differently spelled name).
+    fn is_protected(&self, path: &Path) -> bool {
+        self.opts
+            .protect
+            .as_ref()
+            .is_some_and(|p| same_file::is_same_file(path, p).unwrap_or(false))
+    }
+
     pub fn create_dir(&self, rel: &RelPath, mode: Option<u32>) -> Result<()> {
         self.checked_path(rel)?;
         let rel_path = rel.to_path_buf();
@@ -140,10 +171,16 @@ impl DestRoot {
         if let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             self.dir.create_dir_all(parent)?;
         }
+        let name = rel.to_unix_string();
+        let mode = match mode {
+            OpenMode::Resume if self.may_resume(&name, &rel_path, expected) => OpenMode::Truncate,
+            OpenMode::Resume => OpenMode::CreateNew,
+            other => other,
+        };
         let mut oo = OpenOptions::new();
         oo.write(true);
         match mode {
-            OpenMode::CreateNew => {
+            OpenMode::Resume | OpenMode::CreateNew => {
                 oo.create_new(true);
             }
             OpenMode::Truncate => {
@@ -155,11 +192,29 @@ impl DestRoot {
                         )));
                     }
                 }
+                if self.is_protected(&path) {
+                    return Err(Error::UnsafePath(format!(
+                        "{} would overwrite the archive being extracted; choose another folder",
+                        rel.to_unix_string()
+                    )));
+                }
                 oo.create(true).truncate(true);
             }
         }
-        let file = self.dir.open_with(&rel_path, &oo)?;
-        Ok(EntryWriter {
+        let file = self.dir.open_with(&rel_path, &oo).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{name} already exists in the destination; \
+                         choose another folder, or restart to overwrite"
+                    ),
+                )
+            } else {
+                e
+            }
+        })?;
+        let writer = EntryWriter {
             file: Some(file),
             dir: self.dir.clone(),
             rel: rel_path,
@@ -169,7 +224,24 @@ impl DestRoot {
             hasher: crc32fast::Hasher::new(),
             expected,
             finished: false,
-        })
+            journal: self.journal.clone(),
+        };
+        // After the writer exists: if this fails, dropping it removes the new file.
+        if let Some(journal) = self.journal.upgrade() {
+            if !self.owned.contains(&writer.name) {
+                journal.created(&writer.name)?;
+            }
+        }
+        Ok(writer)
+    }
+
+    fn may_resume(&self, name: &str, rel_path: &Path, expected: Option<u64>) -> bool {
+        let empty = self
+            .dir
+            .symlink_metadata(rel_path)
+            .is_ok_and(|m| m.is_file() && m.len() == 0);
+        // An empty entry is never half-written, so content in its place is not ours.
+        empty || (expected != Some(0) && self.owned.contains(name))
     }
 }
 
@@ -185,6 +257,7 @@ pub struct EntryWriter {
     hasher: crc32fast::Hasher,
     expected: Option<u64>,
     finished: bool,
+    journal: Weak<Journal>,
 }
 
 impl EntryWriter {
@@ -261,7 +334,11 @@ impl Drop for EntryWriter {
     fn drop(&mut self) {
         if !self.finished {
             drop(self.file.take());
-            let _ = self.dir.remove_file(&self.rel);
+            if self.dir.remove_file(&self.rel).is_ok() {
+                if let Some(journal) = self.journal.upgrade() {
+                    let _ = journal.removed(&self.name);
+                }
+            }
         }
     }
 }
@@ -482,6 +559,7 @@ mod tests {
             &out,
             SinkOptions {
                 detect_case_collisions: false,
+                ..SinkOptions::default()
             },
         )
         .unwrap();

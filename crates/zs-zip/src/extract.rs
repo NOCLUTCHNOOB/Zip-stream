@@ -74,7 +74,8 @@ pub(crate) struct Prepared {
 #[cfg(test)]
 pub(crate) fn prepare(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Prepared> {
     let rels = validate(plan, opts)?;
-    materialize(plan, rels, opts, None, OpenMode::CreateNew)
+    let root = DestRoot::new(&opts.dest, opts.sink.clone())?;
+    materialize(plan, rels, opts, root, None, OpenMode::CreateNew)
 }
 
 /// Pass 1: no filesystem access, whole-archive validation. Returns each entry's safe path.
@@ -114,10 +115,11 @@ pub(crate) fn materialize(
     plan: &ZipPlan,
     rels: Vec<RelPath>,
     opts: &ExtractOptions,
+    root: DestRoot,
     remaining: Option<&HashSet<usize>>,
     mode: OpenMode,
 ) -> Result<Prepared> {
-    let root = Arc::new(DestRoot::new(&opts.dest, opts.sink.clone())?);
+    let root = Arc::new(root);
     let (mut files, mut dirs, mut skipped) = (0u64, 0u64, 0u64);
     let (mut resumed_files, mut resumed_bytes) = (0u64, 0u64);
     let mut work = Vec::new();
@@ -263,16 +265,17 @@ pub async fn extract_zip(
     let jdir = opts.dest.join(JOURNAL_DIR);
     let header = header_for(&plan, src.identity());
     let mut done = Vec::new();
-    let mut resuming = false;
+    let mut owned = HashSet::new();
+    let mut restarting = false;
     let mut had_journal = false;
     if let Some(jo) = &opts.journal {
         if jo.restart {
             Journal::discard(&jdir)?;
-            resuming = true; // files of the earlier run may be overwritten
-        } else if let Some((old, entries)) = Journal::load(&jdir)? {
+            restarting = true;
+        } else if let Some((old, entries, created)) = Journal::load(&jdir)? {
             check_header(&old, &header)?;
             done = entries;
-            resuming = true;
+            owned = created;
             had_journal = true;
         }
     }
@@ -288,15 +291,19 @@ pub async fn extract_zip(
     };
     let remaining_set: std::collections::HashSet<usize> = remaining.iter().copied().collect();
     let all_data = data_entries(&plan).count();
-    let mode = if resuming {
+    let mode = if restarting {
         OpenMode::Truncate
+    } else if had_journal {
+        OpenMode::Resume
     } else {
         OpenMode::CreateNew
     };
+    let root = DestRoot::new(&opts.dest, opts.sink.clone())?.tracking(journal.as_ref(), owned);
     let prepared = materialize(
         &plan,
         rels,
         &opts,
+        root,
         (remaining.len() != all_data).then_some(&remaining_set),
         mode,
     )?;
@@ -1002,7 +1009,7 @@ mod tests {
         let files = twenty();
         let zip = zip_stored(&files);
         let (_tmp, dest) = interrupted(&zip, 6).await;
-        let (_, entries) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
+        let (_, entries, _) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
         assert!(
             !entries.is_empty() && entries.len() < 20,
             "{}",
@@ -1073,7 +1080,7 @@ mod tests {
         let files = twenty();
         let zip = zip_stored(&files);
         let (_tmp, dest) = interrupted(&zip, 6).await;
-        let (_, entries) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
+        let (_, entries, _) = Journal::load(&dest.join(JOURNAL_DIR)).unwrap().unwrap();
         let victim = entries[0].name.clone();
         let mut bytes = std::fs::read(dest.join(&victim)).unwrap();
         bytes[5] ^= 0xFF; // same size, wrong content

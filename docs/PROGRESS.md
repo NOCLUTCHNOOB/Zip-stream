@@ -109,6 +109,6 @@ See "Where things stand" at the end of this file.
 ### App work (2026-12-07)
 - Direction (owner agreed): one app with three actions, see docs/DECISIONS.md.
 - Step 1 done: new crate `zs-engine`; `zs-cli` is a thin front end over it. No behaviour change. No version bump.
-- Step 2, next: extract local archives. `parse_url` accepts only http(s). `extract_zip` and `extract_sevenz` take any `RangeSource`, so a file-backed source covers those; tar-family and RAR can probably be fed through `ProbeOutcome::NoRange` with a file stream (untested). A local zip should take the entry-parallel path.
-- Step 3: Tauri window. Use `zs_engine::open` / `check_extractable` / `prepare_extract` / `download` and a `ProgressSink`.
-- Known gaps for the app: no password support, no multi-volume RAR, release builds lack RAR, downloads are named from the URL (no Content-Disposition), no queue.
+- Step 2 done: local archives and folders (`extract`/`probe` take a path); fixed a data-loss bug in resume (see DECISIONS, CHANGELOG "Unreleased"). Not released: version still 0.1.3. Releasing it is worth offering because of the fix.
+- Step 3, next: Tauri window. Use `parse_input`, `open` / `open_file`, `check_extractable`, `prepare_extract`, `download`, `find_archives`, `default_folder_name` and a `ProgressSink`. The folder loop lives in `zs-cli/src/run.rs::extract_folder`; move it to the engine if the app needs the same.
+- Known gaps for the app: no password support, no multi-volume RAR, release builds lack RAR, 7z cannot resume, downloads are named from the URL (no Content-Disposition), no queue.

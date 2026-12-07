@@ -431,7 +431,7 @@ async fn a_cancelled_run_resumes_and_skips_finished_entries() {
     o.journal = Some(JournalOptions::default());
     let r = extract_stream(probe(&s, "/a.tar.gz", &cfg).await, "x".into(), o).await;
     assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
-    let (_, entries) = zs_sink::Journal::load(&dest.join(".zipstream"))
+    let (_, entries, _) = zs_sink::Journal::load(&dest.join(".zipstream"))
         .unwrap()
         .unwrap();
     assert!(

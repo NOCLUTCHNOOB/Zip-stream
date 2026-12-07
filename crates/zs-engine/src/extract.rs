@@ -1,17 +1,17 @@
-//! Download and extract: choosing the extractor for a link.
+//! Extraction: choosing the extractor for a link or a local file.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use reqwest::Url;
 use tokio_util::sync::CancellationToken;
-use zs_core::{Config, Container, Error, ProgressSink, Result};
-use zs_net::{HttpSource, ProbeOutcome};
+use zs_core::{Config, Container, Error, ProgressSink, RangeSource, Result};
+use zs_net::ProbeOutcome;
 use zs_sink::SinkOptions;
 use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOptions, ZipPlan};
 
+use crate::local;
 use crate::text::container_name;
-use crate::{Connections, Opened, ZipSummary, AUTO_MAX_CONNECTIONS};
+use crate::{Connections, Opened, Origin, ZipSummary, AUTO_MAX_CONNECTIONS};
 
 /// Where to extract to and how to treat an earlier run.
 #[derive(Clone, Debug)]
@@ -39,22 +39,30 @@ impl ExtractRequest {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // one value per job, never stored in bulk
 enum Route {
-    /// Zip on a server with ranges: entry-parallel.
-    Zip(HttpSource, ZipPlan),
+    /// Zip with random access: entry-parallel.
+    Zip(Arc<dyn RangeSource>, ZipPlan),
     /// 7z: needs random access to read the header at the end.
-    SevenZ(HttpSource),
+    SevenZ(Arc<dyn RangeSource>),
     /// Zip without ranges, gzip, xz, zstd and tar: one ordered stream.
-    Stream(Container, ProbeOutcome),
+    Stream {
+        outcome: ProbeOutcome,
+        /// Output name if it turns out to be a single compressed file.
+        name: String,
+        /// Version of a local file, for resume; servers send their own.
+        version: Option<String>,
+    },
     #[cfg(feature = "rar")]
     Rar(ProbeOutcome),
 }
 
 /// An archive that can be extracted, planned but with nothing written yet.
 pub struct ExtractJob {
-    url: Url,
     cfg: Config,
     cancel: CancellationToken,
+    /// The local archive, which must not be overwritten.
+    local: Option<PathBuf>,
     route: Route,
 }
 
@@ -97,45 +105,108 @@ impl Opened {
         check_extractable(self.container(), self.ranged())
     }
 
-    /// Picks the extractor and, for a zip with ranges, reads its directory.
+    /// Picks the extractor and, for a zip with random access, reads its directory.
     pub async fn prepare_extract(mut self) -> Result<ExtractJob> {
-        self.check_extractable()?;
+        let local = self.is_local();
+        self.check_extractable().map_err(|e| {
+            if local && self.container() == Container::Raw {
+                Error::Unsupported("this is not a supported archive".into())
+            } else {
+                e
+            }
+        })?;
         let container = self.container();
         // Adaptive connections drive the streamed reader; ranged zip keeps a fixed count.
         let ranged_zip = self.ranged() && container == Container::Zip;
-        if self.connections == Connections::Auto && !ranged_zip {
+        if self.connections == Connections::Auto && !ranged_zip && !local {
             self.cfg.connections = AUTO_MAX_CONNECTIONS;
             self.cfg.adaptive_connections = true;
         }
         let Opened {
-            url,
             cfg,
-            outcome,
+            origin,
             cancel,
             ..
         } = self;
-        let route = match (outcome, container) {
-            (ProbeOutcome::Ranged { source, .. }, Container::Zip) => {
-                let plan = plan_zip(&source, &cfg).await?;
-                tracing::info!("{} entries", plan.entries.len());
-                Route::Zip(source, plan)
-            }
-            (ProbeOutcome::Ranged { source, .. }, Container::SevenZ) => Route::SevenZ(source),
+        let (route, local) = match origin {
+            Origin::Link {
+                outcome: ProbeOutcome::Ranged { source, .. },
+                ..
+            } if matches!(container, Container::Zip | Container::SevenZ) => (
+                random_access(Arc::new(source), container, &cfg).await?,
+                None,
+            ),
             #[cfg(feature = "rar")]
-            (outcome, Container::Rar4 | Container::Rar5) => Route::Rar(outcome),
-            (outcome, _) => Route::Stream(container, outcome),
+            Origin::Link { outcome, .. }
+                if matches!(container, Container::Rar4 | Container::Rar5) =>
+            {
+                (Route::Rar(outcome), None)
+            }
+            Origin::Link { url, outcome } => {
+                let route = Route::Stream {
+                    name: zs_stream::single_file_name(&url, container),
+                    outcome,
+                    version: None,
+                };
+                (route, None)
+            }
+            Origin::File(a) => {
+                let route = match container {
+                    Container::Zip | Container::SevenZ => {
+                        random_access(a.source, container, &cfg).await?
+                    }
+                    _ => {
+                        let outcome = ProbeOutcome::NoRange {
+                            container,
+                            total_len: Some(a.source.identity().total_len),
+                            first_chunk: bytes::Bytes::new(),
+                            rest: local::stream(&a.path)?,
+                        };
+                        match container {
+                            #[cfg(feature = "rar")]
+                            Container::Rar4 | Container::Rar5 => Route::Rar(outcome),
+                            _ => {
+                                let file_name = a.path.file_name().unwrap_or_default();
+                                Route::Stream {
+                                    name: zs_stream::single_name(
+                                        &file_name.to_string_lossy(),
+                                        container,
+                                    ),
+                                    outcome,
+                                    version: a.source.version(),
+                                }
+                            }
+                        }
+                    }
+                };
+                (route, Some(a.path))
+            }
         };
         Ok(ExtractJob {
-            url,
             cfg,
             cancel,
+            local,
             route,
         })
     }
 }
 
+/// Zip or 7z over a source that can read any range.
+async fn random_access(
+    source: Arc<dyn RangeSource>,
+    container: Container,
+    cfg: &Config,
+) -> Result<Route> {
+    if container == Container::SevenZ {
+        return Ok(Route::SevenZ(source));
+    }
+    let plan = plan_zip(&*source, cfg).await?;
+    tracing::info!("{} entries", plan.entries.len());
+    Ok(Route::Zip(source, plan))
+}
+
 impl ExtractJob {
-    /// Entry count and sizes, when they are known before downloading (zip with ranges).
+    /// Entry count and sizes, when they are known before extracting (zip with random access).
     pub fn summary(&self) -> Option<ZipSummary> {
         match &self.route {
             Route::Zip(_, plan) => Some(ZipSummary::from(plan)),
@@ -148,10 +219,14 @@ impl ExtractJob {
         request: ExtractRequest,
         progress: Arc<dyn ProgressSink>,
     ) -> Result<ExtractReport> {
+        let local = self.local.is_some();
         let opts = ExtractOptions {
             cfg: self.cfg,
             dest: request.dest,
-            sink: SinkOptions::default(),
+            sink: SinkOptions {
+                protect: self.local,
+                ..SinkOptions::default()
+            },
             progress,
             cancel: self.cancel,
             journal: Some(JournalOptions {
@@ -161,15 +236,25 @@ impl ExtractJob {
             }),
             check_space: request.check_space,
         };
-        match self.route {
-            Route::Zip(source, plan) => extract_zip(Arc::new(source), plan, opts).await,
-            Route::SevenZ(source) => zs_stream::extract_sevenz(Arc::new(source), opts).await,
-            Route::Stream(container, outcome) => {
-                let name = zs_stream::single_file_name(&self.url, container);
-                zs_stream::extract_stream(outcome, name, opts).await
-            }
+        let result = match self.route {
+            Route::Zip(source, plan) => extract_zip(source, plan, opts).await,
+            Route::SevenZ(source) => zs_stream::extract_sevenz(source, opts).await,
+            Route::Stream {
+                outcome,
+                name,
+                version,
+            } => zs_stream::extract_stream_versioned(outcome, name, version, opts).await,
             #[cfg(feature = "rar")]
             Route::Rar(outcome) => zs_stream::rar::extract_rar(outcome, opts).await,
+        };
+        match result {
+            // Nothing is remote here: say what actually happened.
+            Err(Error::RemoteChanged) if local => Err(Error::Unsupported(
+                "the destination holds an unfinished extraction of a different or since-changed \
+                 archive; choose another folder or restart"
+                    .into(),
+            )),
+            other => other,
         }
     }
 }

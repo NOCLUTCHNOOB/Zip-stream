@@ -46,6 +46,17 @@ pub async fn extract_stream(
     name_hint: String,
     opts: ExtractOptions,
 ) -> Result<ExtractReport> {
+    extract_stream_versioned(outcome, name_hint, None, opts).await
+}
+
+/// [`extract_stream`] for a source whose version the caller knows (a local file's size and
+/// time). A resume is refused when `version` differs from the earlier run's, as for an ETag.
+pub async fn extract_stream_versioned(
+    outcome: ProbeOutcome,
+    name_hint: String,
+    version: Option<String>,
+    opts: ExtractOptions,
+) -> Result<ExtractReport> {
     opts.cfg.validate()?;
     let container = match &outcome {
         ProbeOutcome::Ranged { container, .. } | ProbeOutcome::NoRange { container, .. } => {
@@ -75,7 +86,10 @@ pub async fn extract_stream(
     for note in &opened.notes {
         opts.progress.on_event(ProgressEvent::Warning(note.clone()));
     }
-    let header = stream_header(container, &opened.identity);
+    let mut header = stream_header(container, &opened.identity);
+    if version.is_some() {
+        header.etag = version;
+    }
     opts.progress.on_event(ProgressEvent::Planned {
         entries: 0,
         compressed: opened.identity.total_len,
@@ -91,15 +105,16 @@ pub async fn extract_stream(
         opts.journal.clone()
     };
     let mut done = DoneMap::new();
-    let mut resuming = false;
+    let mut owned = std::collections::HashSet::new();
+    let mut restarting = false;
     let mut had_journal = false;
     if let Some(jo) = &journal_opts {
         if jo.restart {
             Journal::discard(&jdir)?;
-            resuming = true;
-        } else if let Some((old, entries)) = Journal::load(&jdir)? {
+            restarting = true;
+        } else if let Some((old, entries, created)) = Journal::load(&jdir)? {
             check_header(&old, &header)?;
-            resuming = true;
+            owned = created;
             had_journal = true;
             done = entries
                 .into_iter()
@@ -112,8 +127,10 @@ pub async fn extract_stream(
         Some(jo) if had_journal => Some(Arc::new(Journal::open_append(&jdir, jo.durable)?)),
         Some(jo) => Some(Arc::new(Journal::create(&jdir, &header, jo.durable)?)),
     };
-    let mode = if resuming {
+    let mode = if restarting {
         OpenMode::Truncate
+    } else if had_journal {
+        OpenMode::Resume
     } else {
         OpenMode::CreateNew
     };
@@ -124,7 +141,8 @@ pub async fn extract_stream(
     let job_journal = journal.clone();
     let job_err = source_err.clone();
     let job = tokio::task::spawn_blocking(move || -> Result<ExtractReport> {
-        let root = DestRoot::new(&opts.dest, opts.sink.clone())?;
+        let root =
+            DestRoot::new(&opts.dest, opts.sink.clone())?.tracking(job_journal.as_ref(), owned);
         let mut meter = Meter::new(
             &opts.cfg,
             compressed,

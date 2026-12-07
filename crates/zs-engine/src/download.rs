@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use zs_core::{ProgressEvent, ProgressSink, Result};
+use zs_core::{Error, ProgressEvent, ProgressSink, Result};
 use zs_net::ProbeOutcome;
 use zs_raw::{RawOptions, RawReport};
 
-use crate::Opened;
+use crate::{Opened, Origin};
 
 #[derive(Clone, Debug)]
 pub struct DownloadRequest {
@@ -33,12 +33,17 @@ impl DownloadRequest {
 }
 
 impl Opened {
-    /// Many connections and resume with ranges, otherwise one stream.
+    /// Many connections and resume with ranges, otherwise one stream. Links only.
     pub async fn download(
         self,
         request: DownloadRequest,
         progress: Arc<dyn ProgressSink>,
     ) -> Result<RawReport> {
+        let Origin::Link { outcome, .. } = self.origin else {
+            return Err(Error::Unsupported(
+                "this file is already on your computer".into(),
+            ));
+        };
         let opts = RawOptions {
             cfg: self.cfg,
             out: request.out,
@@ -53,7 +58,7 @@ impl Opened {
             compressed: n,
             uncompressed: n,
         };
-        match self.outcome {
+        match outcome {
             ProbeOutcome::Ranged { source, .. } => {
                 let total = zs_core::RangeSource::identity(&source).total_len;
                 progress.on_event(planned(total));

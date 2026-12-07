@@ -1,8 +1,12 @@
 //! Resume journal: `<dest>/.zipstream/journal.jsonl`. A header line describing the remote
-//! object and the plan, then one line per entry that was completely written and verified.
-//! An entry is appended only after `EntryWriter::finish` succeeded, so a line in the journal
-//! always means "this file is complete".
+//! object and the plan, then two kinds of line:
+//! - an entry line, appended only after `EntryWriter::finish` succeeded: "this file is
+//!   complete";
+//! - a `created` line, appended when the extraction creates a file: "this file is ours".
+//!   A matching `removed` line follows if the unfinished file is deleted again. A resumed run
+//!   may overwrite only files that are still ours.
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +41,19 @@ pub struct JournalEntry {
     pub size: u64,
     pub crc: u32,
 }
+
+#[derive(Serialize, Deserialize)]
+struct Created {
+    created: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Removed {
+    removed: String,
+}
+
+/// An earlier run's journal: header, finished entries, and the names of the files it created.
+pub type Loaded = (JournalHeader, Vec<JournalEntry>, HashSet<String>);
 
 /// Fails with `RemoteChanged` unless `new` describes the same remote object and plan as `old`.
 /// A strong ETag must match exactly; without one on both sides, size and Last-Modified must.
@@ -100,7 +117,7 @@ impl Journal {
 
     /// Reads an existing journal. `Ok(None)` when there is none or its header is unusable.
     /// A torn final line (no trailing newline, or not valid JSON) is ignored.
-    pub fn load(dir: &Path) -> Result<Option<(JournalHeader, Vec<JournalEntry>)>> {
+    pub fn load(dir: &Path) -> Result<Option<Loaded>> {
         let path = Self::path_in(dir);
         let file = match File::open(&path) {
             Ok(f) => f,
@@ -115,16 +132,24 @@ impl Journal {
             return Ok(None);
         };
         let mut entries = Vec::new();
+        let mut created = HashSet::new();
         while let Some(line) = lines.next() {
             let line = line?;
             // The last element may be a torn line; everything before it is complete.
-            match serde_json::from_slice::<JournalEntry>(&line) {
-                Ok(e) => entries.push(e),
-                Err(_) if lines.peek().is_none() => break,
-                Err(_) => return Ok(None),
+            if let Ok(e) = serde_json::from_slice::<JournalEntry>(&line) {
+                created.insert(e.name.clone());
+                entries.push(e);
+            } else if let Ok(c) = serde_json::from_slice::<Created>(&line) {
+                created.insert(c.created);
+            } else if let Ok(r) = serde_json::from_slice::<Removed>(&line) {
+                created.remove(&r.removed);
+            } else if lines.peek().is_none() {
+                break;
+            } else {
+                return Ok(None);
             }
         }
-        Ok(Some((header, entries)))
+        Ok(Some((header, entries, created)))
     }
 
     /// Opens an existing journal for appending, first cutting off a torn final line.
@@ -152,7 +177,25 @@ impl Journal {
 
     /// Records a finished entry. Call only after the file was completely written and checked.
     pub fn append(&self, e: &JournalEntry) -> Result<()> {
-        let mut line = serde_json::to_string(e).map_err(|e| io_err(&e.to_string()))?;
+        self.write_line(e)
+    }
+
+    /// Records that this extraction created the file `name` (relative, `/`-separated).
+    pub fn created(&self, name: &str) -> Result<()> {
+        self.write_line(&Created {
+            created: name.to_string(),
+        })
+    }
+
+    /// Records that the unfinished file `name` was deleted: it is no longer ours.
+    pub fn removed(&self, name: &str) -> Result<()> {
+        self.write_line(&Removed {
+            removed: name.to_string(),
+        })
+    }
+
+    fn write_line<T: Serialize>(&self, value: &T) -> Result<()> {
+        let mut line = serde_json::to_string(value).map_err(|e| io_err(&e.to_string()))?;
         line.push('\n');
         let mut st = self
             .state
@@ -243,7 +286,7 @@ mod tests {
             j.append(&ent(i)).unwrap();
         }
         j.flush().unwrap();
-        let (h, e) = Journal::load(&dir).unwrap().unwrap();
+        let (h, e, _) = Journal::load(&dir).unwrap().unwrap();
         assert_eq!(h, hdr());
         assert_eq!(e, (0..5).map(ent).collect::<Vec<_>>());
     }
@@ -266,12 +309,12 @@ mod tests {
         let mut f = OpenOptions::new().append(true).open(&p).unwrap();
         f.write_all(b"{\"i\":2,\"name\":\"f2\",\"si").unwrap(); // power cut mid-line
         drop(f);
-        let (_, e) = Journal::load(&dir).unwrap().unwrap();
+        let (_, e, _) = Journal::load(&dir).unwrap().unwrap();
         assert_eq!(e.len(), 2);
         let j = Journal::open_append(&dir, true).unwrap();
         j.append(&ent(2)).unwrap();
         drop(j);
-        let (_, e) = Journal::load(&dir).unwrap().unwrap();
+        let (_, e, _) = Journal::load(&dir).unwrap().unwrap();
         assert_eq!(e, (0..3).map(ent).collect::<Vec<_>>());
     }
 

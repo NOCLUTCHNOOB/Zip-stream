@@ -1,24 +1,33 @@
-//! The one place that decides what a link is and how to handle it. Front ends (the `zipstream`
+//! The one place that decides what a link or file is and how to handle it. Front ends (the `zipstream`
 //! command line, and the app to come) only collect arguments and show progress.
 //!
-//! The flow is always: [`open`] a link, then do one thing with the [`Opened`] value:
+//! The flow is always: [`open`] a link or [`open_file`] an archive on this computer (see
+//! [`parse_input`]), then do one thing with the [`Opened`] value:
 //! - [`Opened::inspect`]: describe it,
 //! - [`Opened::prepare_extract`], then [`ExtractJob::run`]: download and extract it,
-//! - [`Opened::download`]: save the file as it is.
+//! - [`Opened::download`]: save the file as it is (links only).
 //!
-//! One `CancellationToken` passed to `open` stops everything that follows.
+//! One `CancellationToken` passed to `open` stops everything that follows. For a folder of
+//! archives see [`find_archives`].
 
+mod batch;
 mod download;
 mod extract;
 mod inspect;
+mod local;
 mod text;
 
+use std::path::Path;
+
+use local::{open_local, LocalArchive};
+use zs_core::RangeSource;
 use zs_net::{probe_with, ClientOptions, ProbeOutcome};
 
+pub use batch::{default_folder_name, find_archives, holds_other_files, FolderItem};
 pub use download::DownloadRequest;
 pub use extract::{ExtractJob, ExtractRequest};
 pub use inspect::{Inspection, ZipSummary};
-pub use text::{container_name, default_out_name, parse_url, scrub};
+pub use text::{container_name, default_out_name, parse_input, parse_url, scrub, Input};
 
 pub use reqwest::Url;
 pub use tokio_util::sync::CancellationToken;
@@ -102,16 +111,22 @@ pub fn init() {
     zs_stream::rar::ensure_utf8_locale();
 }
 
-/// A link that has been looked at (one small request) and not yet acted on.
+/// A link or file that has been looked at and not yet acted on.
 pub struct Opened {
-    url: Url,
     cfg: Config,
     connections: Connections,
-    outcome: ProbeOutcome,
+    origin: Origin,
     cancel: CancellationToken,
 }
 
-/// Probes `url`: container type, size and whether the server supports ranges.
+#[allow(clippy::large_enum_variant)] // one value per job, never stored in bulk
+enum Origin {
+    Link { url: Url, outcome: ProbeOutcome },
+    File(LocalArchive),
+}
+
+/// Probes `url` (one small request): container type, size and whether the server supports
+/// ranges.
 pub async fn open(url: &Url, settings: &Settings, cancel: CancellationToken) -> Result<Opened> {
     let cfg = settings.config()?;
     tracing::info!("probing {}", scrub(url.as_str()));
@@ -121,35 +136,66 @@ pub async fn open(url: &Url, settings: &Settings, cancel: CancellationToken) -> 
     };
     let outcome = probe_with(url, &cfg, client, &cancel).await?;
     Ok(Opened {
-        url: url.clone(),
         cfg,
         connections: settings.connections,
-        outcome,
+        origin: Origin::Link {
+            url: url.clone(),
+            outcome,
+        },
+        cancel,
+    })
+}
+
+/// Looks at an archive on this computer. Its content decides the type, not its name.
+pub fn open_file(path: &Path, settings: &Settings, cancel: CancellationToken) -> Result<Opened> {
+    let cfg = settings.config()?;
+    Ok(Opened {
+        cfg,
+        connections: settings.connections,
+        origin: Origin::File(open_local(path, cancel.clone())?),
         cancel,
     })
 }
 
 impl Opened {
     pub fn container(&self) -> Container {
-        match &self.outcome {
-            ProbeOutcome::Ranged { container, .. } | ProbeOutcome::NoRange { container, .. } => {
-                *container
-            }
+        match &self.origin {
+            Origin::Link {
+                outcome:
+                    ProbeOutcome::Ranged { container, .. } | ProbeOutcome::NoRange { container, .. },
+                ..
+            } => *container,
+            Origin::File(a) => a.container,
         }
     }
 
-    /// Whether the server supports range requests (parallel download and resume).
-    pub fn ranged(&self) -> bool {
-        matches!(self.outcome, ProbeOutcome::Ranged { .. })
+    /// True for a file on this computer.
+    pub fn is_local(&self) -> bool {
+        matches!(self.origin, Origin::File(_))
     }
 
-    /// Size of the file, if the server said.
-    pub fn total_len(&self) -> Option<u64> {
-        match &self.outcome {
-            ProbeOutcome::Ranged { source, .. } => {
-                Some(zs_core::RangeSource::identity(source).total_len)
+    /// Whether any part can be read on its own: a local file, or a server with range support
+    /// (which also means parallel download and resume).
+    pub fn ranged(&self) -> bool {
+        !matches!(
+            self.origin,
+            Origin::Link {
+                outcome: ProbeOutcome::NoRange { .. },
+                ..
             }
-            ProbeOutcome::NoRange { total_len, .. } => *total_len,
+        )
+    }
+
+    /// Size of the file, if known.
+    pub fn total_len(&self) -> Option<u64> {
+        match &self.origin {
+            Origin::Link { outcome, .. } => match outcome {
+                ProbeOutcome::Ranged { source, .. } => {
+                    Some(RangeSource::identity(source).total_len)
+                }
+                ProbeOutcome::NoRange { total_len, .. } => *total_len,
+            },
+            Origin::File(a) => Some(a.source.identity().total_len),
         }
     }
 }

@@ -25,7 +25,7 @@ URL -> zs-net  probe (1 KiB head, Range check, ETag/size identity)
 | zs-zip | zip64 central directory, planning, batching, Mode A scheduler, resume journal |
 | zs-stream | Mode B consumers (tar, xz, zstd, gzip), 7z, RAR (feature `rar`) |
 | zs-raw | Mode C direct writes |
-| zs-engine | what a link is and how to handle it: `open`, then inspect, extract or download. Shared by every front end |
+| zs-engine | what a link or local file is and how to handle it: `open` / `open_file`, then inspect, extract or download; folders of archives. Shared by every front end |
 | zs-cli | `zipstream extract | get | probe`: arguments, progress display, exit codes |
 | zs-testkit | test server with misbehaviours, fixture generators (dev only) |
 

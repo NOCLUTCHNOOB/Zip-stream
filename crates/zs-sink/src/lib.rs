@@ -7,7 +7,7 @@ pub mod perm;
 pub mod space;
 pub mod writer;
 
-pub use journal::{check_header, Journal, JournalEntry, JournalHeader, JOURNAL_DIR};
+pub use journal::{check_header, Journal, JournalEntry, JournalHeader, Loaded, JOURNAL_DIR};
 pub use limits::LimitTracker;
 pub use path::{check_windows_component, sanitize_entry_path, sanitize_entry_path_with, RelPath};
 pub use perm::{dos_to_system_time, symlink_target_is_safe};

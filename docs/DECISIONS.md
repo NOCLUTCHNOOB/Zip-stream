@@ -142,3 +142,26 @@ cancel, (4) later: queue, passwords, RAR in releases.
 - `Inspection::zip` is a `Result` inside the value: an encrypted zip still reports type and size.
 - Command line output is unchanged (85 old/new comparisons). Only the `-v` log lines now name
   `zs_engine` as their source.
+
+## Local archives (step 2, 2026-12-07)
+
+- Zip and 7z read the file through a `RangeSource` (`zs-engine/src/local.rs`) and so use the same
+  extractors as the web. Tar family and RAR get the file as a `ProbeOutcome::NoRange` stream.
+  Local multi-block xz and seekable zstd therefore decode on one thread (possible later speed-up).
+- The file source has its own reader thread. Using the runtime's blocking pool would deadlock,
+  because decoders sit in that pool while they wait for the reads.
+- The journal identifies a local archive by size and modification time.
+- Folder runs choose by file ending, not content (docx, xlsx, apk and jar are zips). Only the top
+  level of the folder. A filled target folder counts as "not extracted" (exit 1): we cannot know
+  it is complete, and folder names can shift when archives are added. A marker file to tell the
+  two apart was tried and removed: it only covered folder runs.
+
+## Resume must not overwrite the user's files (2026-12-07)
+
+Found while testing step 2; present since resume was added. A run that failed on an existing file
+left a journal, and the next run opened every file with truncate. Now the journal records each
+file the extraction creates (and removes the record when a partial file is deleted), and
+`OpenMode::Resume` truncates only those, or empty files. Kept on purpose: a file the earlier run
+*finished* and that has since changed size is extracted again (that is how resume repairs).
+Journals from older versions have no such records, so resuming one after a hard kill can stop
+with "already exists"; `--restart` gets past it.

@@ -185,7 +185,7 @@ pub fn run_unit<R: Read>(stream: R, unit: &Unit, root: &DestRoot, progress: &dyn
 pub const JOURNAL_DIR: &str = ".zipstream";
 pub struct JournalHeader { pub v: u32, pub container: String, pub total_len: u64, pub etag: Option<String>, pub last_modified: Option<String>, pub entries: u64, pub plan_crc: u32 }
 pub struct JournalEntry { pub i: usize, pub name: String, pub size: u64, pub crc: u32 }
-impl Journal { pub fn create(dir: &Path, h: &JournalHeader, durable: bool) -> Result<Journal>; pub fn load(dir: &Path) -> Result<Option<(JournalHeader, Vec<JournalEntry>)>>;
+impl Journal { pub fn create(dir: &Path, h: &JournalHeader, durable: bool) -> Result<Journal>; pub fn load(dir: &Path) -> Result<Option<Loaded>>;  // (header, finished entries, names of files still ours)
   pub fn open_append(dir: &Path, durable: bool) -> Result<Journal>; pub fn append(&self, e: &JournalEntry) -> Result<()>; pub fn flush(&self) -> Result<()>;
   pub fn finish(self) -> Result<()>; pub fn discard(dir: &Path) -> Result<()>; }
 pub fn check_header(old: &JournalHeader, new: &JournalHeader) -> Result<()>;   // Err(RemoteChanged)
@@ -248,3 +248,22 @@ impl ExtractJob {
 pub fn parse_url(&str) -> Result<Url>;  pub fn scrub(&str) -> String;  pub fn default_out_name(&Url) -> String;  pub fn container_name(Container) -> &'static str;
 ```
 All futures are `Send`. The token given to `open` cancels everything that follows.
+
+## Added for local files (step 2)
+
+```rust
+// zs-sink
+SinkOptions += protect: Option<PathBuf>                     // never truncated: the archive being read
+pub enum OpenMode { CreateNew, Resume, Truncate }           // Truncate only for an explicit restart
+impl DestRoot { pub fn tracking(self, journal: Option<&Arc<Journal>>, owned: HashSet<String>) -> Self; }
+impl Journal { pub fn created(&self, name); pub fn removed(&self, name); }
+// zs-stream
+pub fn extract_stream_versioned(outcome, name_hint, version: Option<String>, opts);
+pub fn single_name(file_name: &str, container) -> String;
+// zs-engine
+pub enum Input { Link(Url), Path(PathBuf) }  pub fn parse_input(&str) -> Result<Input>;
+pub fn open_file(path: &Path, settings: &Settings, cancel) -> Result<Opened>;   // download() is refused
+Opened::is_local();  Inspection += local: bool
+pub fn find_archives(dir) -> Result<Vec<FolderItem { archive, folder_name }>>;
+pub fn default_folder_name(archive) -> String;  pub fn holds_other_files(dest) -> bool;
+```

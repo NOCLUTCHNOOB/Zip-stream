@@ -22,6 +22,6 @@ pub mod zstd_seekable;
 
 #[cfg(feature = "rar")]
 pub use rar::extract_rar;
-pub use run::extract_stream;
+pub use run::{extract_stream, extract_stream_versioned};
 pub use sevenz::extract_sevenz;
-pub use single::single_file_name;
+pub use single::{single_file_name, single_name};

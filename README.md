@@ -1,7 +1,8 @@
 # ZipStream
 
 Download and extract a remote archive **without ever storing the archive**. Peak disk use is
-the extracted tree (1x), not archive plus tree (2x), and there are no `.part` files.
+the extracted tree (1x), not archive plus tree (2x), and there are no `.part` files. Archives
+already on your computer can be extracted too.
 
 ## Install
 
@@ -22,15 +23,23 @@ zipstream extract https://example.com/src.tar.zst ./out      # tar family: order
 zipstream extract https://example.com/data.7z ./out          # 7z (needs range support)
 zipstream get https://example.com/disk.iso                   # one file, many connections
 zipstream probe https://example.com/big.zip                  # what is it, how big, no extraction
+zipstream extract photos.zip ./out                           # an archive on this computer
+zipstream extract ./Downloads ./out                          # every archive in a folder
 ```
+
+A folder run takes the archives directly inside the folder (chosen by file ending, so Word,
+Excel and APK files are left alone) and extracts each into its own folder under the target. An
+archive whose folder already has files is left alone and reported as not extracted. Local files
+are never modified. Local files and folders need a build newer than 0.1.3.
 
 Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; zip methods such as
 bzip2, xz, PPMd and AES encryption are refused with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
 the optional `rar` feature. Servers without range support work too (one stream, still 1x disk).
 
 Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,
-`--restart` (ignore an earlier interrupted run), `--no-space-check`. An interrupted zip or tar
-run resumes where it stopped. Never created: symlinks, hard links, files outside the target,
+`--restart` (start over, overwriting files with the same names), `--no-space-check`. An
+interrupted zip or tar run resumes where it stopped (7z and RAR cannot). Without `--restart`
+your existing files are not overwritten. Never created: symlinks, hard links, files outside the target,
 setuid bits. See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/BENCH.md`, and
 `docs/TRACEABILITY.md` for what is tested and what is not.
 

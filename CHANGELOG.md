@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (data loss):** after an extraction stopped because one of your files already had the
+  same name as an entry, running the same command again silently overwrote that file. A resumed
+  run now overwrites only files that the earlier run created itself. Versions up to 0.1.3 are
+  affected (zip and tar extraction). The error now names the file that is in the way.
+- `extract` and `probe` accept an archive on this computer; `extract` also accepts a folder and
+  extracts every archive directly inside it. The archive being read is never overwritten.
+
 ## 0.1.3 (2026-12-07)
 
 - Progress: the speed, ETA and byte counter now move while large zip entries and 7z folders
