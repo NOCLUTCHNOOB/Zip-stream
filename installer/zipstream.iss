@@ -5,6 +5,9 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
+#ifndef MyAppNumeric
+  #define MyAppNumeric "0.0.0.0"
+#endif
 #define MyAppName "ZipStream"
 #define MyAppURL "https://github.com/NOCLUTCHNOOB/Zip-stream"
 
@@ -18,7 +21,7 @@ AppPublisher=ZipStream
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppNumeric}
 ; Per-user by default (no administrator prompt); the wizard offers "all users" as a choice.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog

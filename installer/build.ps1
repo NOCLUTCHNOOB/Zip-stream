@@ -10,6 +10,11 @@ if (-not (Test-Path $iscc)) {
 }
 if (-not (Test-Path 'target\release\zipstream.exe')) { throw 'build the release binary first' }
 
-& $iscc "/DMyAppVersion=$Version" 'installer\zipstream.iss'
+# The file-properties version must be numeric a.b.c.d; take the digits of the version.
+$nums = @(([regex]::Match($Version, '^\d+(\.\d+){0,3}').Value -split '\.') | ForEach-Object { [int]$_ })
+while ($nums.Count -lt 4) { $nums += 0 }
+$numeric = ($nums | Select-Object -First 4) -join '.'
+
+& $iscc "/DMyAppVersion=$Version" "/DMyAppNumeric=$numeric" 'installer\zipstream.iss'
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 Get-ChildItem installer\Output
