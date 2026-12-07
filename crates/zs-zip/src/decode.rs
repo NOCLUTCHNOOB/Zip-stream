@@ -71,6 +71,10 @@ pub fn run_entry<R: Read>(
             Method::Deflate => {
                 pump(DeflateDecoder::new(data), &mut writer)?;
             }
+            Method::Zstd => {
+                let decoder = zstd::stream::read::Decoder::new(data).map_err(io_to_error)?;
+                pump(decoder, &mut writer)?;
+            }
             Method::Other(m) => return Err(Error::Unsupported(format!("zip method {m}"))),
         }
     }
@@ -88,7 +92,7 @@ mod tests {
     use std::io::Cursor;
     use zs_core::Config;
     use zs_sink::{DestRoot, OpenMode, SinkOptions};
-    use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored};
+    use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored, zip_zstd};
     use zs_testkit::MemSource;
 
     struct Fx {
@@ -147,6 +151,30 @@ mod tests {
                 assert_eq!(&std::fs::read(f.file(name)).unwrap(), data);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn zstd_method_93_round_trips_and_detects_damage() {
+        let f = fx(zip_zstd(&sample())).await;
+        assert!(f
+            .entries
+            .iter()
+            .all(|e| e.method == Method::Zstd || e.uncompressed_size == 0));
+        for (e, (name, data)) in f.entries.iter().zip(sample().iter()) {
+            assert_eq!(f.run(e, &f.span(e)).unwrap(), data.len() as u64);
+            assert_eq!(&std::fs::read(f.file(name)).unwrap(), data);
+        }
+        let f = fx(zip_zstd(&sample())).await;
+        let e = &f.entries[1]; // incompressible data: a flipped byte must not slip through
+        let mut span = f.span(e);
+        let mid = 30 + e.name.len() + e.compressed_size as usize / 2;
+        span[mid] ^= 0xFF;
+        let r = f.run(e, &span);
+        assert!(
+            matches!(r, Err(Error::Corrupt(_)) | Err(Error::CrcMismatch { .. })),
+            "{r:?}"
+        );
+        assert!(!f.file("rand.bin").exists());
     }
 
     #[tokio::test]

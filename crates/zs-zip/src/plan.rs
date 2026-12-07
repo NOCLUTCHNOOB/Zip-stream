@@ -17,6 +17,8 @@ const RATIO_EXEMPT_BELOW: u64 = MIB;
 pub enum Method {
     Stored,
     Deflate,
+    /// Method 93, Zstandard (7-Zip, Info-ZIP 3.1+, `zip` 9).
+    Zstd,
     Other(u16),
 }
 
@@ -102,6 +104,7 @@ pub fn build_plan(raw: Vec<RawEntry>, cd: ByteRange, cfg: &Config) -> Result<Zip
         let method = match e.method {
             0 => Method::Stored,
             8 => Method::Deflate,
+            93 => Method::Zstd,
             m => Method::Other(m),
         };
         if method == Method::Stored && e.compressed_size != e.uncompressed_size {

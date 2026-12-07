@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2026-12-07)
+
+- zip: Zstandard-compressed entries (zip method 93, written by 7-Zip and newer Info-ZIP) are
+  now extracted, both with parallel range requests and from a single stream. Before, such an
+  archive stopped with "unsupported: zip method 93". Other methods (bzip2, xz, PPMd, AES) are
+  still refused with a clear error.
+
 ## 0.1.0 (2026-12-06)
 
 First complete version. Verified by CI on Linux, macOS and Windows and by a 10-minute fuzz run

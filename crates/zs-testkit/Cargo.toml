@@ -17,7 +17,7 @@ crc32fast.workspace = true
 tar.workspace = true
 liblzma = { workspace = true, features = ["parallel"] }
 zstd.workspace = true
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "zstd"] }
 zs-core.workspace = true
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 

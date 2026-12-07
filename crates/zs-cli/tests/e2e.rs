@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assert_cmd::Command;
-use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored};
+use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored, zip_zstd};
 use zs_testkit::{Behavior, TestServer};
 
 const HOOK_ABORT: &str = "ZIPSTREAM_TEST_ABORT_AFTER_ENTRIES";
@@ -124,6 +124,24 @@ async fn a_fifty_file_zip_extracts_to_an_identical_tree() {
     assert_eq!(tree(&dest), expected(&files));
     assert!(!dest.join(".zipstream").exists());
     assert!(String::from_utf8_lossy(&o.stdout).contains("extracted 50 files"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zstd_compressed_zip_extracts_over_ranges_and_from_one_stream() {
+    // Method 93 (7-Zip, newer Info-ZIP): a real-world archive hit this as "unsupported".
+    let files = fifty();
+    for ranges in [true, false] {
+        let b = Behavior {
+            ranges,
+            ..Behavior::default()
+        };
+        let s = serve(zip_zstd(&as_refs(&files)), b).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let o = zipstream(extract_args(&s, &dest, &["--connections", "4"]), vec![]).await;
+        assert!(o.status.success(), "ranges={ranges}: {}", stderr(&o));
+        assert_eq!(tree(&dest), expected(&files), "ranges={ranges}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -11,7 +11,8 @@ zipstream get https://example.com/disk.iso                   # one file, many co
 zipstream probe https://example.com/big.zip                  # what is it, how big, no extraction
 ```
 
-Supported: zip (incl. zip64), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
+Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; zip methods such as
+bzip2, xz, PPMd and AES encryption are refused with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
 the optional `rar` feature. Servers without range support work too (one stream, still 1x disk).
 
 Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,

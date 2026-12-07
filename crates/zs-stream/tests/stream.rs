@@ -14,7 +14,7 @@ use zs_stream::source::{open_stream, Taps};
 use zs_stream::{extract_stream, single_file_name};
 use zs_testkit::fixtures::{
     compressible, gzip, gzip_zeros, pseudo_random, tar, tar_gz, tar_raw_name, tar_zst, zip_deflate,
-    zip_stored, zip_streamed, zstd_bytes, TarItem,
+    zip_stored, zip_streamed, zip_zstd, zstd_bytes, TarItem,
 };
 use zs_testkit::{Behavior, TestServer};
 use zs_zip::{ExtractOptions, ExtractReport, JournalOptions};
@@ -517,6 +517,7 @@ async fn a_zip_on_a_server_without_ranges_extracts_from_one_stream() {
     for (label, zip) in [
         ("deflate", zip_deflate(&zip_files())),
         ("stored", zip_stored(&zip_files())),
+        ("zstd", zip_zstd(&zip_files())),
     ] {
         let s = serve("/a.zip", zip, no_ranges()).await;
         let tmp = tempfile::tempdir().unwrap();

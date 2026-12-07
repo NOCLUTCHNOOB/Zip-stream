@@ -29,7 +29,7 @@ zstd.workspace = true
 liblzma.workspace = true
 sevenz-rust2.workspace = true
 compress-tools = { workspace = true, optional = true }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "zstd"] }
 
 [dev-dependencies]
 zs-testkit.workspace = true

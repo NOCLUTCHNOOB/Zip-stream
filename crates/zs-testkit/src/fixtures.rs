@@ -58,6 +58,11 @@ fn build_zip(
     zip.finish().expect("fixture: finish").into_inner()
 }
 
+/// Zip with every file Zstandard-compressed (method 93).
+pub fn zip_zstd(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    build_zip(entries, |_| CompressionMethod::Zstd, false)
+}
+
 /// Zip with every file deflated. Names ending in `/` become directory entries.
 pub fn zip_deflate(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     build_zip(entries, |_| CompressionMethod::Deflated, false)
