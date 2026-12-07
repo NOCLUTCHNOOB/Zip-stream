@@ -226,3 +226,25 @@ pub mod rar_scan { struct Scan; struct Shared { pending, encrypted, ended, lost 
 ```
 CLI: `--features rar` on zs-cli routes `Container::Rar4/Rar5` to `extract_rar`; without it the message is `built without RAR support (rebuild with --features rar)`.
 Errors: encrypted -> `Unsupported("encrypted")`, multi-volume -> `Unsupported`, truncated/other libarchive failures -> `Corrupt`, names -> `UnsafePath`.
+
+## Added for the app (zs-engine)
+
+```rust
+pub fn init();                                   // once, before any thread starts
+pub struct Settings { connections: Connections, block_size, window_bytes, decode_threads: Option<usize>, no_proxy }
+impl Settings { pub fn validate(&self) -> Result<()>; }
+pub async fn open(url: &Url, settings: &Settings, cancel: CancellationToken) -> Result<Opened>;
+impl Opened {
+    pub fn container(&self) -> Container;  pub fn ranged(&self) -> bool;  pub fn total_len(&self) -> Option<u64>;
+    pub fn check_extractable(&self) -> Result<()>;             // no request; Err says why only "download" is possible
+    pub async fn inspect(self) -> Inspection;                  // zip: Option<Result<ZipSummary>>
+    pub async fn prepare_extract(self) -> Result<ExtractJob>;  // nothing written yet
+    pub async fn download(self, DownloadRequest, Arc<dyn ProgressSink>) -> Result<RawReport>;
+}
+impl ExtractJob {
+    pub fn summary(&self) -> Option<ZipSummary>;
+    pub async fn run(self, ExtractRequest, Arc<dyn ProgressSink>) -> Result<ExtractReport>;
+}
+pub fn parse_url(&str) -> Result<Url>;  pub fn scrub(&str) -> String;  pub fn default_out_name(&Url) -> String;  pub fn container_name(Container) -> &'static str;
+```
+All futures are `Send`. The token given to `open` cancels everything that follows.

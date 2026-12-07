@@ -1,0 +1,29 @@
+[package]
+name = "zs-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# RAR support (needs the system libarchive when building).
+rar = ["zs-stream/rar"]
+
+[dependencies]
+zs-core.workspace = true
+zs-net.workspace = true
+zs-sink.workspace = true
+zs-zip.workspace = true
+zs-stream.workspace = true
+zs-raw.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+reqwest.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true
+zs-testkit.workspace = true

@@ -12,24 +12,14 @@ path = "src/main.rs"
 
 [features]
 # RAR support (needs the system libarchive when building).
-rar = ["zs-stream/rar"]
+rar = ["zs-engine/rar"]
 
 [dependencies]
-zs-core.workspace = true
-zs-net.workspace = true
-zs-reader.workspace = true
-zs-sink.workspace = true
-zs-zip.workspace = true
-zs-stream.workspace = true
-zs-raw.workspace = true
-async-trait.workspace = true
-bytes.workspace = true
+zs-engine.workspace = true
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
-reqwest.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
-tracing.workspace = true
+tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 
 [dev-dependencies]
@@ -37,6 +27,10 @@ assert_cmd = "2"
 crc32fast.workspace = true
 tar.workspace = true
 tempfile = "3"
+# The robustness test drives the parsers directly.
+zs-core.workspace = true
+zs-sink.workspace = true
+zs-stream.workspace = true
 zs-testkit.workspace = true
 # Enables the ZIPSTREAM_TEST_* environment hooks in the binary the tests run.
 zs-zip = { workspace = true, features = ["test-hooks"] }

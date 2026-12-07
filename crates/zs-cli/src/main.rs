@@ -7,8 +7,7 @@ mod run;
 use std::process::ExitCode;
 
 use clap::Parser;
-use tokio_util::sync::CancellationToken;
-use zs_core::Error;
+use zs_engine::{scrub, CancellationToken, Error, AUTO_CONNECTIONS, AUTO_MAX_CONNECTIONS};
 
 use cli::{Cli, Command};
 
@@ -28,14 +27,13 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    // libarchive needs a UTF-8 locale for RAR names; set it before any thread exists.
-    #[cfg(feature = "rar")]
-    zs_stream::rar::ensure_utf8_locale();
+    // Must run before any thread exists.
+    zs_engine::init();
 
     let connections = match &cli.cmd {
-        Command::Extract(a) => a.connections.fixed_or(cli::AUTO_MAX).clamp(1, 256),
-        Command::Get(a) => a.connections.fixed_or(8).clamp(1, 256),
-        Command::Probe(_) => 8,
+        Command::Extract(a) => a.connections.fixed_or(AUTO_MAX_CONNECTIONS).clamp(1, 256),
+        Command::Get(a) => a.connections.fixed_or(AUTO_CONNECTIONS).clamp(1, 256),
+        Command::Probe(_) => AUTO_CONNECTIONS,
     };
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -75,7 +73,7 @@ fn main() -> ExitCode {
                     eprintln!("interrupted");
                     return ExitCode::from(EXIT_INTERRUPTED);
                 }
-                eprintln!("error: {}", run::scrub(&e.to_string()));
+                eprintln!("error: {}", scrub(&e.to_string()));
                 ExitCode::from(EXIT_ERROR)
             }
         }

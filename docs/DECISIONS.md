@@ -122,3 +122,23 @@ For archives with a few very large entries the bar sat near zero and then jumped
 ETA were wrong. Units now wrap their reader in a counter that reports every 256 KiB, and send
 only the not-yet-counted remainder when the unit finishes, so the total stays exact. The same
 wrapper pattern is used for 7z folders. Real throughput is unchanged by this fix.
+
+## The app: one program with three actions (2026-12-07)
+
+The owner asked whether to split into an extractor, a downloader and the combined tool. Decided:
+one app on one engine. The input selects the default action (link to an archive: download and
+extract, or download only; other links: download only; local archive: extract). Three programs
+would triple the installers to build, sign and test.
+
+Plan: (1) shared engine crate, (2) extract local files, (3) Tauri window with progress and
+cancel, (4) later: queue, passwords, RAR in releases.
+
+## zs-engine (step 1)
+
+- Routing, probing, URL scrubbing and default names moved from `zs-cli/src/run.rs` into
+  `zs-engine`. `zs-cli` now only depends on it (the other crates are dev-dependencies for tests).
+- Two stages (`open`, then `prepare_extract`, then `run`) so a front end can show what was found
+  before starting, and so errors still appear before any progress display.
+- `Inspection::zip` is a `Result` inside the value: an encrypted zip still reports type and size.
+- Command line output is unchanged (85 old/new comparisons). Only the `-v` log lines now name
+  `zs_engine` as their source.

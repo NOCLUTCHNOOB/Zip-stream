@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use indicatif::{ProgressBar, ProgressStyle};
-use zs_core::{ProgressEvent, ProgressSink};
+use zs_engine::{ProgressEvent, ProgressSink};
 
 pub struct CliProgress {
     bar: Option<ProgressBar>,

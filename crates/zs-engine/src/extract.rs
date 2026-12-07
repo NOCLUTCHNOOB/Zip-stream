@@ -1,0 +1,217 @@
+//! Download and extract: choosing the extractor for a link.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use reqwest::Url;
+use tokio_util::sync::CancellationToken;
+use zs_core::{Config, Container, Error, ProgressSink, Result};
+use zs_net::{HttpSource, ProbeOutcome};
+use zs_sink::SinkOptions;
+use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOptions, ZipPlan};
+
+use crate::text::container_name;
+use crate::{Connections, Opened, ZipSummary, AUTO_MAX_CONNECTIONS};
+
+/// Where to extract to and how to treat an earlier run.
+#[derive(Clone, Debug)]
+pub struct ExtractRequest {
+    pub dest: PathBuf,
+    /// Ignore an earlier interrupted run and overwrite its files.
+    pub restart: bool,
+    /// Re-hash files from an earlier run before skipping them.
+    pub verify: bool,
+    /// Flush the resume journal after every entry.
+    pub durable: bool,
+    pub check_space: bool,
+}
+
+impl ExtractRequest {
+    /// The defaults: resume an interrupted run, check free space first.
+    pub fn new(dest: impl Into<PathBuf>) -> Self {
+        Self {
+            dest: dest.into(),
+            restart: false,
+            verify: false,
+            durable: false,
+            check_space: true,
+        }
+    }
+}
+
+enum Route {
+    /// Zip on a server with ranges: entry-parallel.
+    Zip(HttpSource, ZipPlan),
+    /// 7z: needs random access to read the header at the end.
+    SevenZ(HttpSource),
+    /// Zip without ranges, gzip, xz, zstd and tar: one ordered stream.
+    Stream(Container, ProbeOutcome),
+    #[cfg(feature = "rar")]
+    Rar(ProbeOutcome),
+}
+
+/// An archive that can be extracted, planned but with nothing written yet.
+pub struct ExtractJob {
+    url: Url,
+    cfg: Config,
+    cancel: CancellationToken,
+    route: Route,
+}
+
+fn unsupported(c: Container) -> Error {
+    match c {
+        // Reached only when the `rar` feature is off: with it, RAR is routed to its extractor.
+        Container::Rar4 | Container::Rar5 => {
+            Error::Unsupported("built without RAR support (rebuild with --features rar)".into())
+        }
+        Container::Raw => Error::Unsupported(
+            "this is not a supported archive; to just download it, use `zipstream get`".into(),
+        ),
+        other => Error::Unsupported(format!(
+            "{} archives are not supported yet (no plan yet)",
+            container_name(other)
+        )),
+    }
+}
+
+/// Whether this build can extract such a container from a server with (`ranged`) or without
+/// range support. An `Err` says why not; the file can still be downloaded as it is.
+pub(crate) fn check_extractable(container: Container, ranged: bool) -> Result<()> {
+    match container {
+        Container::Zip | Container::Gzip | Container::Zstd | Container::Xz | Container::Tar => {
+            Ok(())
+        }
+        Container::SevenZ if ranged => Ok(()),
+        Container::SevenZ => Err(Error::Unsupported(
+            "7z archives need a server that supports range requests".into(),
+        )),
+        Container::Rar4 | Container::Rar5 if cfg!(feature = "rar") => Ok(()),
+        other => Err(unsupported(other)),
+    }
+}
+
+impl Opened {
+    /// See [`check_extractable`]. Needs no further request, so a front end can use it to
+    /// offer "extract" or only "download".
+    pub fn check_extractable(&self) -> Result<()> {
+        check_extractable(self.container(), self.ranged())
+    }
+
+    /// Picks the extractor and, for a zip with ranges, reads its directory.
+    pub async fn prepare_extract(mut self) -> Result<ExtractJob> {
+        self.check_extractable()?;
+        let container = self.container();
+        // Adaptive connections drive the streamed reader; ranged zip keeps a fixed count.
+        let ranged_zip = self.ranged() && container == Container::Zip;
+        if self.connections == Connections::Auto && !ranged_zip {
+            self.cfg.connections = AUTO_MAX_CONNECTIONS;
+            self.cfg.adaptive_connections = true;
+        }
+        let Opened {
+            url,
+            cfg,
+            outcome,
+            cancel,
+            ..
+        } = self;
+        let route = match (outcome, container) {
+            (ProbeOutcome::Ranged { source, .. }, Container::Zip) => {
+                let plan = plan_zip(&source, &cfg).await?;
+                tracing::info!("{} entries", plan.entries.len());
+                Route::Zip(source, plan)
+            }
+            (ProbeOutcome::Ranged { source, .. }, Container::SevenZ) => Route::SevenZ(source),
+            #[cfg(feature = "rar")]
+            (outcome, Container::Rar4 | Container::Rar5) => Route::Rar(outcome),
+            (outcome, _) => Route::Stream(container, outcome),
+        };
+        Ok(ExtractJob {
+            url,
+            cfg,
+            cancel,
+            route,
+        })
+    }
+}
+
+impl ExtractJob {
+    /// Entry count and sizes, when they are known before downloading (zip with ranges).
+    pub fn summary(&self) -> Option<ZipSummary> {
+        match &self.route {
+            Route::Zip(_, plan) => Some(ZipSummary::from(plan)),
+            _ => None,
+        }
+    }
+
+    pub async fn run(
+        self,
+        request: ExtractRequest,
+        progress: Arc<dyn ProgressSink>,
+    ) -> Result<ExtractReport> {
+        let opts = ExtractOptions {
+            cfg: self.cfg,
+            dest: request.dest,
+            sink: SinkOptions::default(),
+            progress,
+            cancel: self.cancel,
+            journal: Some(JournalOptions {
+                restart: request.restart,
+                verify: request.verify,
+                durable: request.durable,
+            }),
+            check_space: request.check_space,
+        };
+        match self.route {
+            Route::Zip(source, plan) => extract_zip(Arc::new(source), plan, opts).await,
+            Route::SevenZ(source) => zs_stream::extract_sevenz(Arc::new(source), opts).await,
+            Route::Stream(container, outcome) => {
+                let name = zs_stream::single_file_name(&self.url, container);
+                zs_stream::extract_stream(outcome, name, opts).await
+            }
+            #[cfg(feature = "rar")]
+            Route::Rar(outcome) => zs_stream::rar::extract_rar(outcome, opts).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_containers_say_why() {
+        let e = unsupported(Container::Rar5).to_string();
+        assert!(
+            e.contains("built without RAR support") && e.contains("--features rar"),
+            "{e}"
+        );
+        let e = unsupported(Container::Bzip2).to_string();
+        assert!(
+            e.contains("bzip2") && e.contains("not supported yet"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn what_can_be_extracted() {
+        for c in [
+            Container::Zip,
+            Container::Gzip,
+            Container::Zstd,
+            Container::Xz,
+            Container::Tar,
+        ] {
+            assert!(check_extractable(c, true).is_ok() && check_extractable(c, false).is_ok());
+        }
+        assert!(check_extractable(Container::SevenZ, true).is_ok());
+        let e = check_extractable(Container::SevenZ, false).unwrap_err();
+        assert!(e.to_string().contains("range requests"), "{e}");
+        let e = check_extractable(Container::Raw, true).unwrap_err();
+        assert!(e.to_string().contains("zipstream get"), "{e}");
+        assert!(check_extractable(Container::Bzip2, true).is_err());
+        assert_eq!(
+            check_extractable(Container::Rar5, true).is_ok(),
+            cfg!(feature = "rar")
+        );
+    }
+}

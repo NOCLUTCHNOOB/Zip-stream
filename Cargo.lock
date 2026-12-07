@@ -2484,22 +2484,17 @@ name = "zs-cli"
 version = "0.1.3"
 dependencies = [
  "assert_cmd",
- "async-trait",
- "bytes",
  "clap",
  "crc32fast",
  "indicatif",
- "reqwest",
  "tar",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "zs-core",
- "zs-net",
+ "zs-engine",
  "zs-raw",
- "zs-reader",
  "zs-sink",
  "zs-stream",
  "zs-testkit",
@@ -2514,6 +2509,26 @@ dependencies = [
  "bytes",
  "futures",
  "thiserror",
+]
+
+[[package]]
+name = "zs-engine"
+version = "0.1.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zs-core",
+ "zs-net",
+ "zs-raw",
+ "zs-sink",
+ "zs-stream",
+ "zs-testkit",
+ "zs-zip",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
+use zs_engine::Connections;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -82,25 +83,6 @@ pub struct GetArgs {
     #[arg(long)]
     pub no_proxy: bool,
 }
-
-/// `--connections auto|N`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Connections {
-    Auto,
-    Fixed(usize),
-}
-
-impl Connections {
-    /// Connections for paths that do not adapt.
-    pub fn fixed_or(self, auto: usize) -> usize {
-        match self {
-            Connections::Auto => auto,
-            Connections::Fixed(n) => n,
-        }
-    }
-}
-
-pub const AUTO_MAX: usize = 16;
 
 fn parse_connections(s: &str) -> Result<Connections, String> {
     if s.eq_ignore_ascii_case("auto") {
