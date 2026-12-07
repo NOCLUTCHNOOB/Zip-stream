@@ -16,17 +16,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p zs-cli --locked
-      - name: Package
+      # macOS and Linux: a tarball is the normal download there.
+      - name: Package (macOS, Linux)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir dist
           cp target/release/${{ matrix.exe }} dist/
-          cp README.md CHANGELOG.md dist/
+          cp README.md CHANGELOG.md LICENSE dist/
           tar -czf zipstream-${{ github.ref_name }}-${{ matrix.name }}.tar.gz -C dist .
       - uses: actions/upload-artifact@v4
+        if: runner.os != 'Windows'
         with:
           name: zipstream-${{ matrix.name }}
           path: zipstream-*.tar.gz
+      # Windows: only the setup wizard is published.
+      - name: Build the setup wizard
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          ./installer/build.ps1 -Version $version
+          ./installer/verify.ps1 -Version $version
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: zipstream-${{ matrix.name }}
+          path: installer/Output/ZipStream-Setup-*.exe
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -37,6 +53,8 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Checksums
+        run: cd artifacts && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.tar.gz
+          files: artifacts/*

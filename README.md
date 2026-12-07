@@ -3,6 +3,19 @@
 Download and extract a remote archive **without ever storing the archive**. Peak disk use is
 the extracted tree (1x), not archive plus tree (2x), and there are no `.part` files.
 
+## Install
+
+- **Windows:** download `ZipStream-Setup-<version>.exe` from the
+  [latest release](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest) and run it. It installs
+  for your user only (no administrator prompt), and can add ZipStream to your PATH and create a Start Menu
+  shortcut that opens a terminal ready to use. The installer is not code-signed yet, so Windows
+  SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**. Check the
+  download against `SHA256SUMS.txt` from the same release if you want to be sure.
+- **macOS / Linux:** download the `.tar.gz` for your system from the release, unpack it and run
+  `./zipstream`. On macOS you may need to allow it once in System Settings > Privacy & Security.
+
+## Use
+
 ```
 zipstream extract https://example.com/big.zip ./out          # zip: parallel, ranged
 zipstream extract https://example.com/src.tar.zst ./out      # tar family: ordered parallel blocks

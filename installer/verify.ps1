@@ -1,0 +1,38 @@
+# Installs the built setup silently, checks the result, uninstalls, and checks it is all gone.
+param([Parameter(Mandatory = $true)][string]$Version)
+$ErrorActionPreference = 'Stop'
+
+$setup = (Resolve-Path "installer\Output\ZipStream-Setup-$Version.exe").Path
+$dir = Join-Path $env:RUNNER_TEMP 'ZipStreamInstallTest'
+if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+
+function Get-UserPath { (Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path }
+
+Write-Host "== install"
+$p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath,startmenu /LOG=`"$env:RUNNER_TEMP\setup.log`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exit code $($p.ExitCode)" }
+
+foreach ($f in 'zipstream.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe') {
+    if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+}
+$v = & (Join-Path $dir 'zipstream.exe') --version
+Write-Host "installed binary says: $v"
+if ($v -notmatch '^zipstream \d+\.\d+\.\d+') { throw "unexpected --version output: '$v'" }
+if ((Get-UserPath) -notlike "*$dir*") { throw 'install folder is not on the user PATH' }
+$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ZipStream\ZipStream terminal.lnk'
+if (-not (Test-Path $shortcut)) { throw 'Start Menu shortcut missing' }
+
+Write-Host "== upgrade over the existing install (same AppId)"
+$p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath /LOG=`"$env:RUNNER_TEMP\setup2.log`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "second setup exit code $($p.ExitCode)" }
+$count = ([regex]::Matches((Get-UserPath), [regex]::Escape($dir))).Count
+if ($count -ne 1) { throw "PATH has the install folder $count times after upgrade" }
+
+Write-Host "== uninstall"
+$p = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
+Start-Sleep -Seconds 3
+if (Test-Path (Join-Path $dir 'zipstream.exe')) { throw 'zipstream.exe still present after uninstall' }
+if ((Get-UserPath) -like "*$dir*") { throw 'PATH entry not removed by uninstall' }
+if (Test-Path $shortcut) { throw 'Start Menu shortcut not removed' }
+Write-Host 'installer OK'

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 (2026-12-07)
+
+- Windows: the release is now a setup wizard (`ZipStream-Setup-<version>.exe`) instead of a
+  tarball. Per-user install by default, optional PATH entry and Start Menu shortcut, uninstaller,
+  upgrades in place. CI installs, upgrades and uninstalls it on every push.
+- Releases now include `SHA256SUMS.txt`.
+
 ## 0.1.1 (2026-12-07)
 
 - zip: Zstandard-compressed entries (zip method 93, written by 7-Zip and newer Info-ZIP) are
