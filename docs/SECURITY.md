@@ -62,3 +62,13 @@ Tests: `crates/zs-net/tests/hostile.rs`.
 - Deflate cannot exceed about 1032:1, below the ratio limit (2000), so gzip/zip bombs are
   bounded by streaming and the total-size limit, not by the ratio check.
 - Windows and macOS: the suite is written to run there, but has not been run there.
+- The app keeps the links of unfinished runs (they can carry access tokens) in `unfinished.json`
+  in the user's app-data folder; mode 0600 on Unix.
+- A replacement link is accepted on an identical strong ETag, or when sampled pieces of what was
+  already fetched match (first 8 fetches, then one per 1/32 of the file, 64 KiB each). A same-size
+  file that differs only outside those pieces would be accepted. Zip extraction also checks every
+  entry's CRC; a raw download has no such check unless a CRC32 is given.
+- The window loads only its own files under a strict CSP, shows names as text, and can open only
+  the folder of the run that just finished.
+- `app/Cargo.lock` is audited in CI but not covered by `cargo deny`.
+

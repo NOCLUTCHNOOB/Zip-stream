@@ -2502,6 +2502,7 @@ name = "zs-app"
 version = "0.2.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "zs-engine",
@@ -2567,9 +2568,11 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "crc32fast",
  "fastrand",
  "futures",
  "reqwest",
+ "serde",
  "tokio",
  "tokio-util",
  "tracing",

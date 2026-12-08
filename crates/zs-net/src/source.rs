@@ -12,6 +12,7 @@ use zs_core::{
     ByteRange, ByteStream, Config, Error, RangeCtl, RangeSource, Result, SourceIdentity,
 };
 
+use crate::control::{is_web_page, Fingerprint, LinkControl, LinkState};
 use crate::header::{parse_content_range, range_header};
 use crate::retry::{retry_with, RetryPolicy};
 
@@ -21,7 +22,8 @@ pub(crate) fn map_reqwest(e: reqwest::Error) -> Error {
 
 pub struct HttpSource {
     client: reqwest::Client,
-    url: reqwest::Url,
+    /// The current address, pause and the like.
+    control: Arc<LinkControl>,
     identity: SourceIdentity,
     cfg: Config,
     cancel: CancellationToken,
@@ -40,9 +42,15 @@ impl HttpSource {
         cfg: Config,
         cancel: CancellationToken,
     ) -> Self {
+        let control = Arc::new(LinkControl::new(
+            client.clone(),
+            url,
+            identity.clone(),
+            &cfg,
+        ));
         Self {
             client,
-            url,
+            control,
             identity,
             cfg,
             cancel,
@@ -56,6 +64,20 @@ impl HttpSource {
     pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    /// Pause, resume and link replacement, usable from outside while the source is read.
+    pub fn control(&self) -> Arc<LinkControl> {
+        self.control.clone()
+    }
+
+    /// Carries on from resume data written while reading `then`, through this source's
+    /// link, if it serves the same file (`RemoteChanged` if not).
+    pub async fn continue_from(&mut self, then: &Fingerprint) -> Result<()> {
+        self.control.take_over(then).await?;
+        self.identity.etag.clone_from(&then.etag);
+        self.identity.last_modified.clone_from(&then.last_modified);
+        Ok(())
     }
 
     fn note_throttle(&self, e: &Error) {
@@ -119,6 +141,7 @@ impl HttpSource {
         let mut stream = Box::pin(resp.bytes_stream());
         let mut buf = BytesMut::with_capacity(expected_len.min(16 * 1024 * 1024) as usize);
         loop {
+            self.control.unpaused(&self.cancel).await?;
             let next = tokio::select! {
                 _ = self.cancel.cancelled() => return Err(Error::Cancelled),
                 r = tokio::time::timeout(self.cfg.stall_timeout, stream.next()) => r,
@@ -130,6 +153,7 @@ impl HttpSource {
                 Ok(Some(Ok(chunk))) => {
                     self.received
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    self.control.arrived(chunk.len() as u64);
                     if buf.len() as u64 + chunk.len() as u64 > expected_len {
                         return Err(Error::Network("body longer than requested range".into()));
                     }
@@ -157,11 +181,10 @@ impl HttpSource {
         expected: ByteRange,
         ctl: Option<&RangeCtl>,
     ) -> Result<Bytes> {
-        let validator = self.identity.etag.as_deref();
-        let mut req = self
-            .client
-            .get(self.url.clone())
-            .header(RANGE, header_value);
+        self.control.ready(&self.cancel).await?;
+        let (url, validator) = self.control.target();
+        let validator = validator.as_deref();
+        let mut req = self.client.get(url).header(RANGE, header_value);
         if let Some(v) = validator {
             req = req.header(IF_RANGE, v);
         }
@@ -169,6 +192,9 @@ impl HttpSource {
         match resp.status().as_u16() {
             206 => {}
             // A 200 means the validator failed (file changed) or ranges are not honoured.
+            200 if is_web_page(&resp) && self.control.holds() => {
+                return Err(Error::HttpStatus(410))
+            }
             200 => {
                 return Err(if validator.is_some() {
                     Error::RemoteChanged
@@ -219,20 +245,31 @@ impl HttpSource {
         expected: ByteRange,
         ctl: Option<&RangeCtl>,
     ) -> Result<Bytes> {
-        retry_with(
-            &self.cfg,
-            &self.policy,
-            &self.cancel,
-            &|| self.hint(),
-            || async {
-                let r = self.fetch_once(&header_value, expected, ctl).await;
-                if let Err(e) = &r {
-                    self.note_throttle(e);
+        loop {
+            self.control.ready(&self.cancel).await?;
+            let generation = self.control.generation();
+            let result = retry_with(
+                &self.cfg,
+                &self.policy,
+                &self.cancel,
+                &|| self.hint(),
+                || async {
+                    let r = self.fetch_once(&header_value, expected, ctl).await;
+                    if let Err(e) = &r {
+                        self.note_throttle(e);
+                    }
+                    r
+                },
+            )
+            .await;
+            match result {
+                Ok(data) => {
+                    self.control.fetched(expected.start, &data);
+                    return Ok(data);
                 }
-                r
-            },
-        )
-        .await
+                Err(e) => self.control.failed(e, generation).await?,
+            }
+        }
     }
 }
 
@@ -276,6 +313,10 @@ impl RangeSource for HttpSource {
         self.received.load(Ordering::Relaxed)
     }
 
+    fn held(&self) -> bool {
+        self.control.state() != LinkState::Running
+    }
+
     async fn open_full_stream(&self) -> Result<ByteStream> {
         let resp = retry_with(
             &self.cfg,
@@ -283,7 +324,7 @@ impl RangeSource for HttpSource {
             &self.cancel,
             &|| self.hint(),
             || async {
-                let resp = self.send(self.client.get(self.url.clone())).await?;
+                let resp = self.send(self.client.get(self.control.target().0)).await?;
                 match resp.status().as_u16() {
                     200 => Ok(resp),
                     code => {

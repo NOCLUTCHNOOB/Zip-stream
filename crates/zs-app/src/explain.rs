@@ -12,6 +12,8 @@ pub struct Failure {
     pub detail: String,
     /// The user pressed Stop; this is not an error.
     pub stopped: bool,
+    /// Something was left that running again would continue.
+    pub can_resume: bool,
 }
 
 impl Failure {
@@ -20,6 +22,7 @@ impl Failure {
             message: message.into(),
             detail: String::new(),
             stopped: false,
+            can_resume: false,
         }
     }
 }
@@ -71,6 +74,7 @@ pub fn explain(e: &Error) -> Failure {
         message,
         detail,
         stopped: matches!(e, Error::Cancelled),
+        can_resume: false,
     }
 }
 

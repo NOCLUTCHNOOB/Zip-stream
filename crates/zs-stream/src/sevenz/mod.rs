@@ -56,7 +56,7 @@ pub async fn extract_sevenz(
 
     // Everything that needs no data, after all names were validated by `build_plan`.
     let mode = match &opts.journal {
-        Some(j) if j.restart => OpenMode::Truncate,
+        Some(j) if j.restart || j.overwrite => OpenMode::Truncate,
         _ => OpenMode::CreateNew,
     };
     let root = Arc::new(DestRoot::new(&opts.dest, opts.sink.clone())?);

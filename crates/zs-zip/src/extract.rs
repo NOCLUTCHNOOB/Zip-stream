@@ -38,6 +38,8 @@ pub struct ExtractOptions {
 pub struct JournalOptions {
     /// Ignore (delete) an existing journal and re-extract everything, overwriting files.
     pub restart: bool,
+    /// Replace files that are in the way, keeping what an earlier run finished.
+    pub overwrite: bool,
     /// Re-hash files the journal lists as done before skipping them.
     pub verify: bool,
     /// `sync_all` after every journal line.
@@ -209,6 +211,10 @@ impl CountingSource {
 
 #[async_trait::async_trait]
 impl RangeSource for CountingSource {
+    fn held(&self) -> bool {
+        self.inner.held()
+    }
+
     fn identity(&self) -> &SourceIdentity {
         self.inner.identity()
     }
@@ -281,6 +287,16 @@ pub async fn extract_zip(
     }
     let verify = opts.journal.as_ref().is_some_and(|j| j.verify);
     let (remaining, bytes_remaining) = plan_with_resume(&plan, &opts.dest, &done, verify);
+    let compressed = |i: usize| plan.entries[i].compressed_size;
+    let earlier = data_entries(&plan).map(compressed).sum::<u64>()
+        - remaining.iter().copied().map(compressed).sum::<u64>();
+    let finished = data_entries(&plan).count() - remaining.len();
+    if finished > 0 {
+        opts.progress.on_event(ProgressEvent::Resumed {
+            entries: finished as u64,
+            compressed: earlier,
+        });
+    }
     if opts.check_space {
         ensure_space(&opts.dest, bytes_remaining, fake_free_space())?;
     }
@@ -291,7 +307,7 @@ pub async fn extract_zip(
     };
     let remaining_set: std::collections::HashSet<usize> = remaining.iter().copied().collect();
     let all_data = data_entries(&plan).count();
-    let mode = if restarting {
+    let mode = if restarting || opts.journal.as_ref().is_some_and(|j| j.overwrite) {
         OpenMode::Truncate
     } else if had_journal {
         OpenMode::Resume
@@ -1068,6 +1084,7 @@ mod tests {
         let (src, plan) = mem_plan(&zip, &cfg).await;
         let jo = JournalOptions {
             restart: true,
+            overwrite: false,
             ..JournalOptions::default()
         };
         let r = extract_zip(src, plan, jopts(&dest, cfg, jo)).await.unwrap();

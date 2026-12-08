@@ -2,18 +2,20 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use zs_engine::{
     extract_folder, find_archives, open, open_file, parse_input, CancellationToken,
-    DownloadRequest, Error, ExtractReport, ExtractRequest, FolderStep, Input, ProgressSink,
-    Settings,
+    DownloadRequest, Error, ExtractReport, ExtractRequest, Fingerprint, FolderStep, Input, Opened,
+    ProgressSink, Settings, Url,
 };
 
 use crate::explain::{explain, Failure};
 use crate::look::Action;
 use crate::progress::Progress;
 use crate::tidy_input;
+use crate::unfinished::{Saved, Unfinished};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Job {
@@ -23,6 +25,9 @@ pub struct Job {
     pub dest: String,
     /// Replace files that are already there.
     pub replace: bool,
+    /// Carry on with an unfinished run: never throw its progress away.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +70,39 @@ pub async fn run(
     cancel: CancellationToken,
     progress: Arc<Progress>,
 ) -> Result<Done, Failure> {
+    run_from(job, None, cancel, progress).await
+}
+
+async fn open_link(
+    url: &Url,
+    settings: &Settings,
+    cancel: CancellationToken,
+    before: Option<&Fingerprint>,
+) -> Result<Opened, Failure> {
+    let mut opened = open(url, settings, cancel).await.map_err(|e| explain(&e))?;
+    if let Some(before) = before {
+        opened.continue_from(before).await.map_err(|e| match e {
+            Error::RemoteChanged => Failure::plain(
+                "That link is for a different file than the unfinished one. Get the link for \
+                 the same file, or choose another place.",
+            ),
+            e => explain(&e),
+        })?;
+    }
+    Ok(opened)
+}
+
+/// `before` describes the file that unfinished data at the destination came from.
+async fn run_from(
+    job: Job,
+    before: Option<Fingerprint>,
+    cancel: CancellationToken,
+    progress: Arc<Progress>,
+) -> Result<Done, Failure> {
+    // "Replace" on a new run means start over; on a resumed one it only lets files that
+    // are in the way be replaced.
+    let start_over = job.replace && !job.resume;
+    let before = before.filter(|_| !start_over);
     let settings = Settings::default();
     let dest = dest_path(&job.dest)?;
     let input = parse_input(tidy_input(&job.input)).map_err(|e| explain(&e))?;
@@ -79,17 +117,15 @@ pub async fn run(
             std::fs::create_dir_all(parent).map_err(|e| fail(e.into()))?;
         }
         let request = DownloadRequest {
-            overwrite: job.replace,
+            overwrite: start_over,
+            replace: job.replace,
             // An unfinished file must not look like a finished one.
             partial_suffix: true,
             ..DownloadRequest::new(&dest)
         };
-        open(&url, &settings, cancel)
-            .await
-            .map_err(fail)?
-            .download(request, sink)
-            .await
-            .map_err(fail)?;
+        let opened = open_link(&url, &settings, cancel, before.as_ref()).await?;
+        progress.attach(opened.control());
+        opened.download(request, sink).await.map_err(fail)?;
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
         return Ok(Done {
             headline: format!("Downloaded {name}"),
@@ -100,16 +136,18 @@ pub async fn run(
     }
 
     let request = ExtractRequest {
-        restart: job.replace,
+        restart: start_over,
+        overwrite: job.replace,
         ..ExtractRequest::new(&dest)
     };
     let opened = match input {
-        Input::Link(url) => open(&url, &settings, cancel).await.map_err(fail)?,
+        Input::Link(url) => open_link(&url, &settings, cancel, before.as_ref()).await?,
         Input::Path(path) if path.is_dir() => {
             return run_folder(&path, &request, &settings, cancel, progress).await
         }
         Input::Path(path) => open_file(&path, &settings, cancel).map_err(fail)?,
     };
+    progress.attach(opened.control());
     let report = opened
         .prepare_extract()
         .await
@@ -123,6 +161,60 @@ pub async fn run(
         complete: true,
         notes: progress.take_warnings(),
     })
+}
+
+/// [`run`], keeping `saved` up to date so that it can be continued after the app closes.
+pub async fn run_tracked(
+    job: Job,
+    cancel: CancellationToken,
+    progress: Arc<Progress>,
+    saved: &Saved,
+) -> Result<Done, Failure> {
+    // Not a folder run: its archives are continued by running the folder again.
+    if tidy_input(&job.input).is_empty() || Path::new(tidy_input(&job.input)).is_dir() {
+        return run(job, cancel, progress).await;
+    }
+    let mut item = Unfinished::of(&job);
+    let before = saved.get(&item);
+    let fingerprint = before
+        .as_ref()
+        .filter(|b| b.resumable() && (job.resume || !job.replace))
+        .and_then(|b| b.fingerprint.clone());
+    item.fingerprint.clone_from(&fingerprint);
+    saved.put(item.clone());
+    progress.remember(saved.clone(), item.clone());
+    let mut result = {
+        let work = run_from(job, fingerprint, cancel, progress.clone());
+        tokio::pin!(work);
+        // Written down as it goes: the app can be closed at any moment.
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                result = &mut work => break result,
+                _ = tick.tick() => progress.checkpoint(),
+            }
+        }
+    };
+    progress.checkpoint();
+    // A new link may have been given on the way.
+    let now = saved.get(&item).unwrap_or_else(|| item.clone());
+    match &mut result {
+        Ok(_) => saved.remove(&now),
+        Err(failure) => {
+            // Nothing was fetched: whatever was remembered before is still the better
+            // record (this link may be dead or for another file).
+            match before {
+                Some(before) if progress.fetched() == 0 => saved.put(before),
+                _ => {}
+            }
+            if now.resumable() {
+                failure.can_resume = true;
+            } else {
+                saved.remove(&now);
+            }
+        }
+    }
+    result
 }
 
 async fn run_folder(

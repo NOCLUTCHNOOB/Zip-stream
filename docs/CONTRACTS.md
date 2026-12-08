@@ -55,6 +55,7 @@ impl Config { pub fn validate(&self) -> Result<()>; }
 pub enum ProgressEvent {
     Planned { entries: u64, compressed: u64, uncompressed: u64 },
     BytesFetched(u64),
+    Resumed { entries: u64, compressed: u64 }, // done by an earlier run; counts to the bar, not the speed
     EntryStarted { path: String },
     EntryDone { path: String, bytes: u64 },
     Warning(String),
@@ -267,3 +268,21 @@ Opened::is_local();  Inspection += local: bool
 pub fn find_archives(dir) -> Result<Vec<FolderItem { archive, folder_name }>>;
 pub fn default_folder_name(archive) -> String;  pub fn holds_other_files(dest) -> bool;
 ```
+
+## Added for the app: pause and link replacement (zs-net, zs-core, zs-engine)
+
+```rust
+// zs-core: RangeSource::held(&self) -> bool { false }   // waiting on purpose; do not measure
+// zs-net
+pub enum LinkState { Running, Paused, Expired, Offline }
+impl LinkControl {   // HttpSource::control()
+    pub fn state(&self) -> LinkState;
+    pub fn hold_on_failure(&self);          // off by default: the CLI still fails
+    pub fn pause(&self);  pub fn resume(&self);
+    pub async fn replace(&self, url: Url) -> Result<()>;   // RemoteChanged: a different file
+    pub fn fingerprint(&self) -> Fingerprint;              // serde; keep beside resume data
+}
+impl HttpSource { pub async fn continue_from(&mut self, then: &Fingerprint) -> Result<()>; }
+// zs-engine: Opened::{control, continue_from}; ExtractRequest::overwrite; DownloadRequest::replace
+```
+

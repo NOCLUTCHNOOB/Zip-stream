@@ -18,6 +18,7 @@ mod local;
 mod text;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use local::{open_local, LocalArchive};
 use zs_core::RangeSource;
@@ -35,6 +36,7 @@ pub use text::{container_name, default_out_name, parse_input, parse_url, scrub, 
 pub use reqwest::Url;
 pub use tokio_util::sync::CancellationToken;
 pub use zs_core::{Config, Container, Error, ProgressEvent, ProgressSink, Result};
+pub use zs_net::{Fingerprint, LinkControl, LinkState};
 pub use zs_raw::RawReport;
 pub use zs_zip::ExtractReport;
 
@@ -187,6 +189,30 @@ impl Opened {
                 ..
             }
         )
+    }
+
+    /// Pause, resume and link replacement for this run. `None` for local files and for
+    /// servers without range support, which cannot carry on after a break.
+    pub fn control(&self) -> Option<Arc<LinkControl>> {
+        match &self.origin {
+            Origin::Link {
+                outcome: ProbeOutcome::Ranged { source, .. },
+                ..
+            } => Some(source.control()),
+            _ => None,
+        }
+    }
+
+    /// Continue resume data that was written for `then`, through this link, if it is the
+    /// same file. Does nothing for local files and servers without ranges.
+    pub async fn continue_from(&mut self, then: &Fingerprint) -> Result<()> {
+        match &mut self.origin {
+            Origin::Link {
+                outcome: ProbeOutcome::Ranged { source, .. },
+                ..
+            } => source.continue_from(then).await,
+            _ => Ok(()),
+        }
     }
 
     /// Size of the file, if known.

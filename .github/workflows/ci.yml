@@ -24,14 +24,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            app
       - run: cargo build --release -p zs-cli --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: app
+      - run: cargo build --release --locked
+        working-directory: app
       - name: Build setup
         shell: pwsh
         run: ./installer/build.ps1 -Version 0.0.0-ci
       - name: Install, upgrade, uninstall
         shell: pwsh
         run: ./installer/verify.ps1 -Version 0.0.0-ci
+  app:
+    # The window is its own workspace (it needs a desktop toolkit); Windows is above.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      - run: cargo fmt -- --check
+        working-directory: app
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: app
+      - run: node --check app/ui/main.js
   rar:
     # RAR needs the system libarchive; the default job above builds without it.
     strategy:
@@ -91,3 +118,8 @@ jobs:
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      # The window has its own lock file.
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: app

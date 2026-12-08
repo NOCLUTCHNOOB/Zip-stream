@@ -1,11 +1,15 @@
 //! Progress as numbers the window can draw.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use zs_engine::{ProgressEvent, ProgressSink};
+use zs_engine::{parse_input, Error, Input, LinkControl, LinkState, ProgressEvent, ProgressSink};
+
+use crate::explain::{explain, Failure};
+use crate::tidy_input;
+use crate::unfinished::{Saved, Unfinished};
 
 const RECENT: usize = 6;
 const WARNINGS_KEPT: usize = 20;
@@ -27,6 +31,10 @@ pub struct Snapshot {
     pub recent: Vec<String>,
     /// For a folder run: "2 of 5: photos.zip".
     pub archive: String,
+    /// "running", "paused", "expired" (a new link is needed) or "offline".
+    pub state: &'static str,
+    /// Whether Pause and a new link are possible for this run.
+    pub can_pause: bool,
 }
 
 #[derive(Default)]
@@ -42,6 +50,9 @@ struct State {
 #[derive(Default)]
 pub struct Progress {
     state: Mutex<State>,
+    link: Mutex<Option<Arc<LinkControl>>>,
+    /// Where this run is remembered, so a new link is remembered too.
+    saved: Mutex<Option<(Saved, Unfinished)>>,
 }
 
 /// Names come from archives: keep them short enough to draw.
@@ -65,6 +76,84 @@ impl Progress {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn attach(&self, link: Option<Arc<LinkControl>>) {
+        if let Some(link) = &link {
+            // A window can say so and offer a way out; it need not give up.
+            link.hold_on_failure();
+        }
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = link;
+    }
+
+    pub(crate) fn remember(&self, saved: Saved, item: Unfinished) {
+        *self.saved.lock().unwrap_or_else(PoisonError::into_inner) = Some((saved, item));
+    }
+
+    fn link(&self) -> Option<Arc<LinkControl>> {
+        self.link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn pause(&self) {
+        if let Some(link) = self.link() {
+            link.pause();
+        }
+    }
+
+    /// Also "try now" while offline.
+    pub fn resume(&self) {
+        if let Some(link) = self.link() {
+            link.resume();
+        }
+    }
+
+    /// Writes down what is known about the file being read.
+    pub(crate) fn checkpoint(&self) {
+        let Some(link) = self.link() else {
+            return;
+        };
+        let fingerprint = Some(link.fingerprint());
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((list, item)) = saved.as_mut() {
+            if item.fingerprint != fingerprint {
+                item.fingerprint = fingerprint;
+                list.put(item.clone());
+            }
+        }
+    }
+
+    /// Carries on with another link to the same file.
+    pub async fn new_link(&self, text: &str) -> Result<(), Failure> {
+        let Some(link) = self.link() else {
+            return Err(Failure::plain("This run can't take a new link."));
+        };
+        let text = tidy_input(text);
+        let Input::Link(url) = parse_input(text).map_err(|e| explain(&e))? else {
+            return Err(Failure::plain("That isn't a link."));
+        };
+        link.replace(url).await.map_err(|e| match e {
+            Error::RemoteChanged => {
+                Failure::plain("That link is for a different file. Get the link for the same one.")
+            }
+            Error::RangeUnsupported => {
+                Failure::plain("That link can't continue a download part-way.")
+            }
+            e => explain(&e),
+        })?;
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((list, item)) = saved.as_mut() {
+            item.input = text.to_string();
+            list.put(item.clone());
+        }
+        Ok(())
+    }
+
+    /// Bytes actually fetched by this run (not counting what an earlier one left).
+    pub(crate) fn fetched(&self) -> u64 {
+        self.lock().all_bytes
+    }
+
     /// A folder run is starting its next archive.
     pub(crate) fn next_archive(&self, label: String) {
         let mut s = self.lock();
@@ -86,9 +175,11 @@ impl Progress {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        // For a link, count bytes as they arrive: whole pieces come in bursts.
+        let link = self.link();
         let mut s = self.lock();
         let now = Instant::now();
-        let all = s.all_bytes;
+        let all = link.as_ref().map_or(s.all_bytes, |l| l.received());
         s.samples.push_back((now, all));
         while s.samples.len() > 2
             && s.samples
@@ -102,11 +193,19 @@ impl Progress {
             if secs < 0.2 {
                 0
             } else {
-                ((all - b) as f64 / secs) as u64
+                (all.saturating_sub(*b) as f64 / secs) as u64
             }
         });
+        let state = match link.as_ref().map(|l| l.state()) {
+            None | Some(LinkState::Running) => "running",
+            Some(LinkState::Paused) => "paused",
+            Some(LinkState::Expired) => "expired",
+            Some(LinkState::Offline) => "offline",
+        };
         Snapshot {
-            bytes_per_second: speed,
+            state,
+            can_pause: link.is_some(),
+            bytes_per_second: if state == "running" { speed } else { 0 },
             recent: s.recent.iter().cloned().collect(),
             ..s.snap.clone()
         }
@@ -132,6 +231,15 @@ impl ProgressSink for Progress {
                 if s.snap.total_bytes > 0 {
                     s.snap.done_bytes = s.snap.done_bytes.min(s.snap.total_bytes);
                 }
+            }
+            ProgressEvent::Resumed {
+                entries,
+                compressed,
+            } => {
+                // Counts towards the bar, not towards the speed.
+                let mut s = self.lock();
+                s.snap.files_done += entries;
+                s.snap.done_bytes += compressed;
             }
             ProgressEvent::EntryStarted { path } => self.lock().snap.current = short(&path),
             ProgressEvent::EntryDone { path, .. } => {

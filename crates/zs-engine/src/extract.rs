@@ -19,6 +19,8 @@ pub struct ExtractRequest {
     pub dest: PathBuf,
     /// Ignore an earlier interrupted run and overwrite its files.
     pub restart: bool,
+    /// Replace files that are in the way, but keep what an interrupted run finished.
+    pub overwrite: bool,
     /// Re-hash files from an earlier run before skipping them.
     pub verify: bool,
     /// Flush the resume journal after every entry.
@@ -32,6 +34,7 @@ impl ExtractRequest {
         Self {
             dest: dest.into(),
             restart: false,
+            overwrite: false,
             verify: false,
             durable: false,
             check_space: true,
@@ -231,6 +234,7 @@ impl ExtractJob {
             cancel: self.cancel,
             journal: Some(JournalOptions {
                 restart: request.restart,
+                overwrite: request.overwrite,
                 verify: request.verify,
                 durable: request.durable,
             }),

@@ -272,6 +272,13 @@ async fn control(shared: Arc<Shared>, src: Arc<dyn RangeSource>, a: AdaptivePara
                 return;
             }
         }
+        if src.held() {
+            // A pause is not a slow connection.
+            last_bytes = total(&shared, &src);
+            last_events = src.throttle_events();
+            last_at = Instant::now();
+            continue;
+        }
         let now = Instant::now();
         let secs = now.duration_since(last_at).as_secs_f64().max(1e-3);
         let (bytes, events) = (total(&shared, &src), src.throttle_events());

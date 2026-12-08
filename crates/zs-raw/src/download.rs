@@ -24,6 +24,9 @@ pub struct RawOptions {
     pub out: PathBuf,
     /// Replace an existing output file and ignore any interrupted download.
     pub overwrite: bool,
+    /// The finished file may replace an existing output file; an interrupted download is
+    /// still continued.
+    pub replace: bool,
     /// Work on `<out>.zsdl` and rename at the end.
     pub partial_suffix: bool,
     /// Expected CRC32 of the whole file.
@@ -226,6 +229,12 @@ pub async fn download_raw(src: Arc<dyn RangeSource>, opts: RawOptions) -> Result
     let nblocks = usize::try_from(total.div_ceil(block))
         .map_err(|_| Error::LimitExceeded("file has too many blocks".into()))?;
 
+    // With a separate working file, whatever sits at `out` is not ours.
+    let may_replace = opts.overwrite || opts.replace;
+    if opts.partial_suffix && !may_replace && exists(&opts.out) {
+        return Err(already_exists(&opts.out));
+    }
+
     // Resume or start fresh.
     let mut bitmap = BlockBitmap::new(nblocks);
     let mut resuming = false;
@@ -271,6 +280,16 @@ pub async fn download_raw(src: Arc<dyn RangeSource>, opts: RawOptions) -> Result
     }
 
     let resumed_blocks = bitmap.count() as u64;
+    let resumed_bytes: u64 = (0..nblocks)
+        .filter(|i| bitmap.get(*i))
+        .map(|i| block.min(total - i as u64 * block))
+        .sum();
+    if resumed_bytes > 0 {
+        opts.progress.on_event(ProgressEvent::Resumed {
+            entries: 0,
+            compressed: resumed_bytes,
+        });
+    }
     let abort = opts.cancel.child_token();
     let sh = Arc::new(Shared {
         src,
@@ -349,10 +368,14 @@ pub async fn download_raw(src: Arc<dyn RangeSource>, opts: RawOptions) -> Result
         finish_crc(opts.crc32, got, &opts.out)?;
     }
     sh.file.sync_all()?;
+    // It may have appeared meanwhile. Keep the download so it can be finished elsewhere.
+    if opts.partial_suffix && !may_replace && exists(&opts.out) {
+        return Err(already_exists(&opts.out));
+    }
     // Verification passed: only now does the file stop being "unfinished".
     let _ = std::fs::remove_file(&sidecar_path);
     if opts.partial_suffix {
-        if opts.overwrite {
+        if may_replace {
             let _ = std::fs::remove_file(&opts.out);
         }
         std::fs::rename(&work, &opts.out)?;
@@ -377,7 +400,7 @@ pub async fn download_sequential(
     } else {
         opts.out.clone()
     };
-    if !opts.overwrite && (exists(&opts.out) || exists(&work)) {
+    if !(opts.overwrite || opts.replace) && (exists(&opts.out) || exists(&work)) {
         return Err(already_exists(&opts.out));
     }
     if let Some(n) = total_len {
@@ -428,7 +451,7 @@ pub async fn download_sequential(
     match result {
         Ok(bytes) => {
             if opts.partial_suffix {
-                if opts.overwrite {
+                if opts.overwrite || opts.replace {
                     let _ = std::fs::remove_file(&opts.out);
                 }
                 std::fs::rename(&work, &opts.out)?;

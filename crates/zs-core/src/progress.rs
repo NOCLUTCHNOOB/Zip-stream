@@ -8,6 +8,12 @@ pub enum ProgressEvent {
         uncompressed: u64,
     },
     BytesFetched(u64),
+    /// This much of the planned totals was already done by an earlier run and will not be
+    /// fetched again.
+    Resumed {
+        entries: u64,
+        compressed: u64,
+    },
     EntryStarted {
         path: String,
     },

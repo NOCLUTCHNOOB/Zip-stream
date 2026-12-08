@@ -78,6 +78,7 @@ fn opts(out: &Path, block: u64, conns: usize) -> RawOptions {
         },
         out: out.to_path_buf(),
         overwrite: false,
+        replace: false,
         partial_suffix: false,
         crc32: None,
         progress: Arc::new(NoProgress),

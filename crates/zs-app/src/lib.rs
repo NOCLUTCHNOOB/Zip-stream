@@ -5,11 +5,13 @@ mod explain;
 mod look;
 mod progress;
 mod run;
+mod unfinished;
 
 pub use explain::{explain, Failure};
 pub use look::{look, place_in, Action, Found, Kind};
 pub use progress::{Progress, Snapshot};
-pub use run::{run, Done, Job};
+pub use run::{run, run_tracked, Done, Job};
+pub use unfinished::{Saved, Unfinished};
 pub use zs_engine::{init, CancellationToken};
 
 /// What was typed, pasted or dropped, without the spaces and quotes that come with copying

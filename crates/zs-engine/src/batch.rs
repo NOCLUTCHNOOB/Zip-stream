@@ -145,7 +145,7 @@ pub async fn extract_folder(
             archive,
             dest: &dest,
         });
-        if !request.restart && holds_other_files(&dest) {
+        if !(request.restart || request.overwrite) && holds_other_files(&dest) {
             step(FolderStep::NotEmpty { archive });
             summary.skipped += 1;
             continue;

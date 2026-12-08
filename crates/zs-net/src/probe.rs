@@ -114,13 +114,15 @@ pub async fn probe_with(
         accepts_ranges: true,
     };
     let make_source = |identity: SourceIdentity| {
-        HttpSource::new(
+        let source = HttpSource::new(
             client.clone(),
             final_url.clone(),
             identity,
             cfg.clone(),
             cancel.clone(),
-        )
+        );
+        source.control().set_original(url.clone());
+        source
     };
 
     match status {

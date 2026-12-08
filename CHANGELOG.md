@@ -2,6 +2,18 @@
 
 ## 0.2.0 (not released yet)
 
+- **A window.** The Windows installer now adds a ZipStream app beside the command line: paste a
+  link or drop a file or folder, then extract, download only, or extract a folder of archives.
+- **Pause and resume** from the exact point while the app stays open.
+- **Expired links:** the app pauses, flashes in the taskbar and takes a fresh link for the same
+  file. A lost connection is retried instead of ending the run.
+- **Unfinished** runs are listed after a restart, with Resume and New link. A download carries on
+  where it stopped; a zip or tar extraction keeps its finished files, and a file that was only
+  halfway starts again. 7z and RAR start from the beginning.
+- **Fix:** resuming `get` (with a `.zsdl` working file) could replace a file that had appeared
+  under the final name. It now stops and keeps the partial download.
+- A resumed zip or download starts its progress bar where it was left.
+
 ## 0.1.4 (2026-12-08)
 
 The 0.1.4 programs report `0.1.3` with `--version`: the number in the source was not raised.

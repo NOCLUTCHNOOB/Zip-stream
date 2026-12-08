@@ -1,5 +1,5 @@
 # Builds the Windows setup wizard. Run from the repository root after
-# `cargo build --release -p zs-cli --locked`.
+# `cargo build --release -p zs-cli --locked` and, in app/, `cargo build --release --locked`.
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
 
@@ -8,7 +8,9 @@ if (-not (Test-Path $iscc)) {
     choco install innosetup --no-progress -y
     if ($LASTEXITCODE -ne 0) { throw 'could not install Inno Setup' }
 }
-if (-not (Test-Path 'target\release\zipstream.exe')) { throw 'build the release binary first' }
+foreach ($exe in 'target\release\zipstream.exe', 'app\target\release\ZipStreamApp.exe') {
+    if (-not (Test-Path $exe)) { throw "build the release binaries first: missing $exe" }
+}
 
 # The file-properties version must be numeric a.b.c.d; take the digits of the version.
 $nums = @(([regex]::Match($Version, '^\d+(\.\d+){0,3}').Value -split '\.') | ForEach-Object { [int]$_ })

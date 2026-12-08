@@ -98,7 +98,7 @@ See "Where things stand" at the end of this file.
 - Next step: run the nightly fuzz workflow once (Actions -> nightly -> Run workflow), then tag `v0.1.0`.
 - Nightly fuzz (manual run #3, 2026-12-06): 7 of 8 targets ran 10 minutes with no crash, hang or oversized allocation (find_eocd, parse_central, read_local_header, sanitize_entry_path, sniff, xz_index, zstd_table). `sevenz_plan` failed on its first input because the harness called `spawn_blocking` outside the runtime (harness bug, fixed); it has not yet had a clean 10-minute run. Earlier nightly failures were workflow bugs (rust-toolchain.toml overriding nightly; relative seed path).
 
-### Where things stand (2026-12-07, v0.1.3) — read this and the section below first in a new session
+### Where things stand (2026-12-08, v0.2.0 on main) — read this and the section below first in a new session
 - Released: v0.1.0, v0.1.1 (zip Zstandard), v0.1.2 (Windows setup wizard only, `SHA256SUMS.txt`). v0.1.3 is on `main` and CI is green; the owner still has to create tag `v0.1.3` and the release in the GitHub UI (tag pushes from the agent are refused with HTTP 403).
 - 0.1.3 fixed the progress display: bytes are counted while large zip entries and 7z folders download (before, they counted only on completion, so speed/ETA looked far too low).
 - Open question: real download speed against `tunnel5.dlproxy.uk` links vs FDM (~10 MB/s). Not measured. Plan: `zipstream get "<url>" t.zip --connections 8/16/32`, then `extract --connections 16`, with `-vv`. Scheduling is pull-based (a free connection takes the next unclaimed 4 MiB block; units are in archive order; tail-stealing only when nothing is left to claim). Idea, not built: start the largest entries first.
@@ -110,5 +110,9 @@ See "Where things stand" at the end of this file.
 - Direction (owner agreed): one app with three actions, see docs/DECISIONS.md.
 - Step 1 done: new crate `zs-engine`; `zs-cli` is a thin front end over it. No behaviour change. No version bump.
 - Step 2 done: local archives and folders (`extract`/`probe` take a path); fixed a data-loss bug in resume (see DECISIONS, CHANGELOG "Unreleased"). Not released: version still 0.1.3. Releasing it is worth offering because of the fix.
-- Step 3, next: Tauri window. Use `parse_input`, `open` / `open_file`, `check_extractable`, `prepare_extract`, `download`, `find_archives`, `default_folder_name` and a `ProgressSink`. The folder loop lives in `zs-cli/src/run.rs::extract_folder`; move it to the engine if the app needs the same.
-- Known gaps for the app: no password support, no multi-volume RAR, release builds lack RAR, 7z cannot resume, downloads are named from the URL (no Content-Disposition), no queue.
+- Step 3 done (2026-12-08): the window (`app/`, logic in `crates/zs-app`), Pause/Resume, replacing an expired link, the Unfinished list, installer and CI. Version 0.2.0, not released: the owner creates the `v0.2.0` tag. See DECISIONS "The window, pause and new links".
+- An independent review found four defects in pause/resume (wrong file accepted as a new link, a user's file replaced on resume, mirror and "Replace files" runs not resumable); all fixed with tests in `crates/zs-app/tests/flow.rs`. The fixes themselves had no second independent review.
+- Checked in the real app on Linux (virtual display). Never seen on Windows: the installer job only checks that the window starts and stays up.
+- App checks: `cd app && cargo fmt && cargo clippy --all-targets -- -D warnings`.
+- Possible next: resume inside a large zip entry after a restart (decoder checkpoints), passwords, queue, RAR in releases, a pop-up notification.
+- Known gaps: no password support, no multi-volume RAR, release builds lack RAR, 7z cannot resume, downloads are named from the URL (no Content-Disposition), no queue.

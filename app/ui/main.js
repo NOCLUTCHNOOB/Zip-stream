@@ -17,6 +17,9 @@ function show(view) {
   for (const v of views) $(v).hidden = v !== view;
 }
 
+const baseName = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+const isLink = (text) => /^https?:\/\//i.test(text);
+
 function lock(on) {
   busy = on;
   for (const id of ["source", "pick-file", "pick-folder"]) $(id).disabled = on;
@@ -64,7 +67,7 @@ async function look(text) {
   input = text.trim();
   $("source").value = input;
   found = null;
-  if (!input) { show("empty"); return; }
+  if (!input) { home(); return; }
   show("looking");
   try {
     const answer = await invoke("look", { input });
@@ -119,9 +122,80 @@ function buttonLabel() {
 
 function chosen() {
   $("dest").value = dests[action()];
+  // The end of a long path is the part that matters.
+  requestAnimationFrame(() => { $("dest").scrollLeft = $("dest").scrollWidth; });
   $("go").textContent = buttonLabel();
   $("dest-label").textContent = action() === "download" ? "Save as"
     : found.kind === "folder" ? "Extract into" : "Save to";
+}
+
+// ---- the start screen ----
+
+function button(label, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// Resuming never throws progress away; "replace" is as it was chosen.
+function resumeJob({ action, dest, replace }, link) {
+  return { input: link, action, dest, replace, resume: true };
+}
+
+function unfinishedRow(item) {
+  const li = document.createElement("li");
+  const what = document.createElement("div");
+  what.className = "what";
+  const text = document.createElement("div");
+  text.className = "text";
+  const name = document.createElement("div");
+  name.textContent = baseName(item.dest);
+  const where = document.createElement("div");
+  where.className = "muted";
+  where.textContent = `${item.action === "download" ? "Download to" : "Extract to"} ${item.dest}`;
+  where.title = item.dest;
+  text.append(name, where);
+
+  const form = document.createElement("form");
+  form.className = "row";
+  form.hidden = true;
+  const link = document.createElement("input");
+  link.type = "text";
+  link.placeholder = "Paste the new link";
+  link.setAttribute("aria-label", `New link for ${baseName(item.dest)}`);
+  const go = document.createElement("button");
+  go.textContent = "Resume";
+  form.append(link, go);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (link.value.trim()) start(resumeJob(item, link.value.trim()));
+  });
+
+  what.append(text, button("Resume", () => start(resumeJob(item, item.input))));
+  if (isLink(item.input)) {
+    what.append(button("New link", () => { form.hidden = !form.hidden; link.focus(); }));
+  }
+  what.append(button("Remove", async () => {
+    await invoke("forget", { item });
+    home();
+  }));
+  li.append(what, form);
+  return li;
+}
+
+async function home() {
+  if (busy) return;
+  const mine = ++asked;
+  input = "";
+  found = null;
+  $("source").value = "";
+  show("empty");
+  const items = await invoke("unfinished");
+  if (mine !== asked) return;
+  $("unfinished-list").replaceChildren(...items.map(unfinishedRow));
+  $("unfinished").hidden = items.length === 0;
 }
 
 // ---- running ----
@@ -176,9 +250,39 @@ function animate(time) {
   zip.frame = busy ? requestAnimationFrame(animate) : 0;
 }
 
+let job = null;      // what is running, or ran last
+let state = "running";
+let stopping = false;
+
+// Pause, an expired link and a lost connection.
+function showState(p) {
+  state = p.state;
+  const name = baseName(job.input.split(/[?#]/)[0]) || job.input;
+  const verb = job.action === "download" ? "Downloading" : "Extracting";
+  const title = { paused: "Paused:", expired: "Link expired:", offline: "Connection lost:" }[state];
+  $("running-title").textContent = `${title || verb} ${isLink(job.input) ? decode(name) : name}`;
+  const waiting = {
+    paused: "Resume carries on from this exact point. Keep ZipStream open until then.",
+    expired: "Get a fresh link for the same file and paste it here. Nothing is lost.",
+    offline: "Trying again every few seconds. Nothing is lost.",
+  }[state];
+  $("waiting").textContent = waiting || "";
+  $("waiting").hidden = !waiting;
+  const wantsLink = state === "paused" || state === "expired";
+  if (wantsLink && $("link-panel").hidden) $("link-error").textContent = "";
+  $("link-panel").hidden = !wantsLink;
+  $("pause").hidden = !p.can_pause || state === "expired" || stopping;
+  $("pause").textContent = state === "running" ? "Pause" : state === "offline" ? "Try now" : "Resume";
+}
+
+function decode(name) {
+  try { return decodeURIComponent(name); } catch { return name; }
+}
+
 function progress(p) {
   if (!busy) return;
-  zip.unknown = !p.total_bytes;
+  showState(p);
+  zip.unknown = !p.total_bytes && state === "running";
   zip.target = p.total_bytes ? p.done_bytes / p.total_bytes : 0;
   // A folder run starts over with each archive.
   if (zip.target < zip.shown - 0.02) zip.shown = zip.target;
@@ -194,7 +298,7 @@ function progress(p) {
     if (p.total_bytes && left > 0) amount += `, about ${duration(left / p.bytes_per_second)} left`;
   }
   $("amount").textContent = amount;
-  $("files").textContent = action() === "download" ? ""
+  $("files").textContent = job.action === "download" ? ""
     : p.files_total ? `${p.files_done.toLocaleString()} of ${plural(p.files_total, "file", "files")}`
       : p.files_done ? plural(p.files_done, "file", "files") : "";
   $("running-archive").textContent = p.archive;
@@ -203,16 +307,20 @@ function progress(p) {
   $("recent").hidden = false;
 }
 
-async function start() {
-  const job = { input, action: action(), dest: $("dest").value, replace: $("replace").checked };
-  const verb = job.action === "download" ? "Downloading" : "Extracting";
+async function start(next) {
+  if (busy) return;
+  job = next;
+  ++asked;
+  $("source").value = job.input;
+  input = job.input;
   lock(true);
-  $("running-title").textContent = `${verb} ${found.name}`;
+  stopping = false;
   $("stop").disabled = false;
   $("stop").textContent = "Stop";
+  $("new-link").value = "";
   zip.shown = 0;
   progress({ done_bytes: 0, total_bytes: 0, files_done: 0, files_total: 0,
-    bytes_per_second: 0, recent: [], archive: "" });
+    bytes_per_second: 0, recent: [], archive: "", state: "running", can_pause: false });
   $("amount").textContent = "Starting…";
   show("running");
   if (!zip.frame) zip.frame = requestAnimationFrame(animate);
@@ -220,30 +328,52 @@ async function start() {
   try {
     const done = await invoke("start", { job });
     lock(false);
-    $("headline").textContent = done.headline;
-    $("result-text").textContent = done.folder;
-    fill($("notes"), done.notes);
-    $("open").hidden = false;
-    $("again").textContent = "Back";
-    show("result");
-    $("open").focus();
+    finished(done.headline, done.folder, done.notes, null);
   } catch (failure) {
     lock(false);
+    const message = failure.message || String(failure);
     if (failure.stopped) {
-      $("headline").textContent = "Stopped";
-      $("result-text").textContent = "Start it again with the same folder to carry on. "
-        + "7z and RAR archives start from the beginning.";
+      const text = !failure.can_resume
+        ? "Starting it again begins from the start for this kind of file."
+        : job.action === "download"
+          ? "Resume carries on from where it stopped, also after closing ZipStream."
+          : "Finished files are kept. A file that was only halfway starts again.";
+      finished("Stopped", text, [], failure);
     } else {
-      $("headline").textContent = failure.message || String(failure);
-      $("result-text").textContent =
-        failure.detail && !failure.message.includes(failure.detail) ? failure.detail : "";
+      const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";
+      finished(message, detail, [], failure);
     }
-    fill($("notes"), []);
-    $("open").hidden = true;
-    $("again").textContent = "Back";
-    show("result");
-    $("again").focus();
   }
+}
+
+function finished(headline, text, notes, failure) {
+  $("headline").textContent = headline;
+  $("result-text").textContent = text;
+  fill($("notes"), notes);
+  const again = !!failure && failure.can_resume;
+  $("open").hidden = !!failure;
+  $("retry").hidden = !again;
+  $("retry-form").hidden = !(again && isLink(job.input));
+  $("retry-link").value = "";
+  show("result");
+  (!failure ? $("open") : again ? $("retry") : $("again")).focus();
+}
+
+async function useNewLink() {
+  const link = $("new-link").value.trim();
+  if (!link) return;
+  $("use-link").disabled = true;
+  $("link-error").textContent = "Checking the link…";
+  try {
+    await invoke("new_link", { link });
+    job = { ...job, input: link };
+    $("source").value = link;
+    $("new-link").value = "";
+    $("link-error").textContent = "";
+  } catch (failure) {
+    $("link-error").textContent = failure.message || String(failure);
+  }
+  $("use-link").disabled = false;
 }
 
 // ---- wiring ----
@@ -277,18 +407,32 @@ $("change").addEventListener("click", async () => {
 });
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (!busy && found) start();
+  if (!busy && found) {
+    start({ input, action: action(), dest: $("dest").value, replace: $("replace").checked });
+  }
+});
+$("pause").addEventListener("click", () => {
+  invoke(state === "running" ? "pause" : "resume");
+});
+$("use-link").addEventListener("click", useNewLink);
+$("new-link").addEventListener("keydown", (e) => { if (e.key === "Enter") useNewLink(); });
+$("retry").addEventListener("click", () => start(resumeJob(job, job.input)));
+$("retry-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const link = $("retry-link").value.trim();
+  if (link) start(resumeJob(job, link));
 });
 $("stop").addEventListener("click", () => {
+  stopping = true;
   $("stop").disabled = true;
   $("stop").textContent = "Stopping…";
+  $("pause").hidden = true;
   invoke("stop");
 });
 $("open").addEventListener("click", () => {
   invoke("open_result").catch((message) => { $("result-text").textContent = message; });
 });
-// Look again: the suggestion changes now that something is there.
-$("again").addEventListener("click", () => look(input));
+$("again").addEventListener("click", home);
 
 listen("progress", (e) => progress(e.payload));
 listen("tauri://drag-enter", () => { if (!busy) document.body.classList.add("dragging"); });
@@ -298,4 +442,4 @@ listen("tauri://drag-drop", (e) => {
   if (!busy && e.payload.paths && e.payload.paths.length) look(e.payload.paths[0]);
 });
 
-invoke("initial_input").then((path) => { if (path) look(path); });
+invoke("initial_input").then((path) => (path ? look(path) : home()));

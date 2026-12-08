@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use zs_app::{look, run, Action, CancellationToken, Job, Kind, Progress};
-use zs_testkit::fixtures::{compressible, tar_gz, zip_deflate, TarItem};
+use zs_app::{look, run, run_tracked, Action, CancellationToken, Job, Kind, Progress, Saved};
+use zs_testkit::fixtures::{compressible, pseudo_random, tar_gz, zip_deflate, zip_stored, TarItem};
 use zs_testkit::{Behavior, TestServer};
 
 fn job(input: &str, action: Action, dest: &str) -> Job {
@@ -13,6 +13,7 @@ fn job(input: &str, action: Action, dest: &str) -> Job {
         action,
         dest: dest.into(),
         replace: false,
+        resume: false,
     }
 }
 
@@ -157,4 +158,330 @@ fn the_window_can_run_these_on_any_thread() {
         CancellationToken::new(),
         Arc::new(Progress::default()),
     ));
+}
+
+/// Waits until `ready` holds for the run's progress.
+async fn until(progress: &Progress, ready: impl Fn(&zs_app::Snapshot) -> bool) {
+    for _ in 0..1000 {
+        if ready(&progress.snapshot()) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{:?}", progress.snapshot());
+}
+
+fn slow() -> Behavior {
+    Behavior {
+        etag: Some("\"v1\"".into()),
+        global_bps: Some(40_000_000),
+        ..Behavior::default()
+    }
+}
+
+fn dead() -> Behavior {
+    Behavior {
+        fail_first: Some((u32::MAX, 403)),
+        ..Behavior::default()
+    }
+}
+
+/// Much bigger than what is in flight at once (8 connections of 4 MiB), so that a pause or
+/// a dead link lands in the middle of the work.
+fn big_zip() -> (Vec<u8>, Vec<(&'static str, Vec<u8>)>) {
+    const NAMES: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let files: Vec<(&str, Vec<u8>)> = NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, pseudo_random(i as u64, 9_000_000)))
+        .collect();
+    (zip_stored(&files), files)
+}
+
+fn assert_files(dir: &Path, files: &[(&str, Vec<u8>)]) {
+    for (name, data) in files {
+        assert!(&std::fs::read(dir.join(name)).unwrap() == data, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn pause_then_replace_an_expired_link_mid_file() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, files) = big_zip();
+    let server = TestServer::start().await;
+    server.add_file("/a.zip", zip.clone(), slow());
+    let d = tempfile::tempdir().unwrap();
+    for action in [Action::Extract, Action::Download] {
+        server.add_file("/a.zip", zip.clone(), slow());
+        server.add_file("/fresh", zip.clone(), slow());
+        let dest = d.path().join(format!("{action:?}"));
+        let url = server.url("/a.zip");
+        let saved = Saved::new(d.path().join("list.json"));
+        let progress = Arc::new(Progress::default());
+        let task = tokio::spawn({
+            let j = job(&url, action, &dest.to_string_lossy());
+            let (progress, saved) = (progress.clone(), saved.clone());
+            async move { run_tracked(j, CancellationToken::new(), progress, &saved).await }
+        });
+        until(&progress, |s| s.done_bytes > 4_000_000 && s.can_pause).await;
+        progress.pause();
+        assert_eq!(progress.snapshot().state, "paused");
+        server.add_file("/a.zip", zip.clone(), dead());
+        progress.resume();
+        until(&progress, |s| s.state == "expired").await;
+        assert!(!task.is_finished());
+        let fresh = server.url("/fresh");
+        progress.new_link(&fresh).await.unwrap();
+        assert_eq!(saved.list()[0].input, fresh, "remembered for next time");
+        task.await.unwrap().unwrap();
+        match action {
+            Action::Extract => assert_files(&dest, &files),
+            Action::Download => assert!(std::fs::read(&dest).unwrap() == zip),
+        }
+        assert!(saved.list().is_empty(), "finished: nothing to remember");
+    }
+}
+
+#[tokio::test]
+async fn stopped_runs_are_remembered_and_continue_with_a_new_link() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, files) = big_zip();
+    let server = TestServer::start().await;
+    let d = tempfile::tempdir().unwrap();
+    for action in [Action::Extract, Action::Download] {
+        server.add_file("/a.zip", zip.clone(), slow());
+        server.add_file("/fresh", zip.clone(), slow());
+        let dest = d.path().join(format!("{action:?}"));
+        let dest_text = dest.to_string_lossy().into_owned();
+        let url = server.url("/a.zip");
+        let list = d.path().join("list.json");
+        let saved = Saved::new(&list);
+        let (progress, cancel) = (Arc::new(Progress::default()), CancellationToken::new());
+        let task = tokio::spawn({
+            let j = job(&url, action, &dest_text);
+            let (progress, saved, cancel) = (progress.clone(), saved.clone(), cancel.clone());
+            async move { run_tracked(j, cancel, progress, &saved).await }
+        });
+        // Far enough that part of it is finished and on disk.
+        until(&progress, |s| s.done_bytes > 50_000_000).await;
+        cancel.cancel();
+        let stopped = task.await.unwrap().unwrap_err();
+        assert!(stopped.stopped && stopped.can_resume, "{stopped:?}");
+
+        // As after restarting the app.
+        let saved = Saved::new(&list);
+        assert_eq!(saved.list().len(), 1);
+        assert_eq!(saved.list()[0].dest, dest_text);
+
+        // The old link is dead by now: said so, and still remembered.
+        server.add_file("/a.zip", zip.clone(), dead());
+        let e = run_tracked(
+            job(&url, action, &dest_text),
+            CancellationToken::new(),
+            Arc::new(Progress::default()),
+            &saved,
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("expired") && e.can_resume, "{e:?}");
+        assert_eq!(saved.list()[0].input, url);
+
+        let progress = Arc::new(Progress::default());
+        let task = tokio::spawn({
+            let j = job(&server.url("/fresh"), action, &dest_text);
+            let (progress, saved) = (progress.clone(), saved.clone());
+            async move { run_tracked(j, CancellationToken::new(), progress, &saved).await }
+        });
+        // The bar starts where it was left, not at zero.
+        until(&progress, |s| s.done_bytes > 0).await;
+        assert!(
+            progress.snapshot().done_bytes > 8_000_000,
+            "{:?}",
+            progress.snapshot()
+        );
+        task.await.unwrap().unwrap();
+        match action {
+            Action::Extract => {
+                assert_files(&dest, &files);
+                let end = progress.snapshot();
+                assert_eq!((end.files_done, end.files_total), (10, 10));
+            }
+            Action::Download => assert!(std::fs::read(&dest).unwrap() == zip),
+        }
+        assert!(saved.list().is_empty());
+    }
+}
+
+struct Running {
+    progress: Arc<Progress>,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<Result<zs_app::Done, zs_app::Failure>>,
+}
+
+fn begin(j: Job, saved: &Saved) -> Running {
+    let (progress, cancel) = (Arc::new(Progress::default()), CancellationToken::new());
+    let task = tokio::spawn({
+        let (progress, cancel, saved) = (progress.clone(), cancel.clone(), saved.clone());
+        async move { run_tracked(j, cancel, progress, &saved).await }
+    });
+    Running {
+        progress,
+        cancel,
+        task,
+    }
+}
+
+fn resumed(mut j: Job) -> Job {
+    j.resume = true;
+    j
+}
+
+fn stamped(etag: Option<&str>) -> Behavior {
+    Behavior {
+        etag: etag.map(|e| format!("\"{e}\"")),
+        ..slow()
+    }
+}
+
+/// Same size and same beginning, different from there on.
+fn imposter(zip: &[u8]) -> Vec<u8> {
+    let mut other = zip.to_vec();
+    for b in &mut other[2_000_000..] {
+        *b = b.wrapping_add(1);
+    }
+    other
+}
+
+#[tokio::test]
+async fn a_new_link_to_a_different_file_is_refused_even_without_stamps() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, _) = big_zip();
+    let server = TestServer::start().await;
+    let d = tempfile::tempdir().unwrap();
+    for (n, (ours, theirs)) in [(None, None), (Some("v1"), Some("v2"))]
+        .into_iter()
+        .enumerate()
+    {
+        server.add_file("/a", zip.clone(), stamped(ours));
+        server.add_file("/same", zip.clone(), stamped(theirs));
+        server.add_file("/other", imposter(&zip), stamped(theirs));
+        let dest = d
+            .path()
+            .join(format!("f{n}"))
+            .to_string_lossy()
+            .into_owned();
+        let saved = Saved::new(d.path().join(format!("{n}.json")));
+        let start = job(&server.url("/a"), Action::Download, &dest);
+
+        // While paused.
+        let run = begin(start.clone(), &saved);
+        until(&run.progress, |s| s.done_bytes > 40_000_000).await;
+        run.progress.pause();
+        let e = run
+            .progress
+            .new_link(&server.url("/other"))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("different file"), "{n}: {e:?}");
+        assert_eq!(run.progress.snapshot().state, "paused");
+        run.cancel.cancel();
+        run.task.await.unwrap().unwrap_err();
+
+        // After closing the app.
+        let wrong = resumed(job(&server.url("/other"), Action::Download, &dest));
+        let e = begin(wrong, &saved).task.await.unwrap().unwrap_err();
+        assert!(e.message.contains("different file"), "{n}: {e:?}");
+        assert!(e.can_resume);
+        assert_eq!(saved.list()[0].input, server.url("/a"), "{n}");
+
+        let right = resumed(job(&server.url("/same"), Action::Download, &dest));
+        begin(right, &saved).task.await.unwrap().unwrap();
+        assert!(std::fs::read(&dest).unwrap() == zip, "{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_link_can_still_be_resumed_after_closing() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, files) = big_zip();
+    let server = TestServer::start().await;
+    let d = tempfile::tempdir().unwrap();
+    for action in [Action::Extract, Action::Download] {
+        server.add_file("/a", zip.clone(), stamped(Some("v1")));
+        server.add_file("/mirror", zip.clone(), stamped(Some("m9")));
+        let dest = d.path().join(format!("{action:?}"));
+        let text = dest.to_string_lossy().into_owned();
+        let saved = Saved::new(d.path().join("list.json"));
+        let run = begin(job(&server.url("/a"), action, &text), &saved);
+        until(&run.progress, |s| s.done_bytes > 30_000_000).await;
+        run.progress.pause();
+        run.progress.new_link(&server.url("/mirror")).await.unwrap();
+        until(&run.progress, |s| s.done_bytes > 45_000_000).await;
+        run.cancel.cancel();
+        run.task.await.unwrap().unwrap_err();
+
+        let again = resumed(job(&server.url("/mirror"), action, &text));
+        begin(again, &saved).task.await.unwrap().unwrap();
+        match action {
+            Action::Extract => assert_files(&dest, &files),
+            Action::Download => assert!(std::fs::read(&dest).unwrap() == zip),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_replacing_run_can_be_resumed_without_starting_over() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, files) = big_zip();
+    let server = TestServer::start().await;
+    server.add_file("/a", zip.clone(), slow());
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    for (name, _) in &files {
+        std::fs::write(dest.join(name), b"an older copy").unwrap();
+    }
+    let saved = Saved::new(d.path().join("list.json"));
+    let mut start = job(&server.url("/a"), Action::Extract, &dest.to_string_lossy());
+    start.replace = true;
+    let run = begin(start.clone(), &saved);
+    until(&run.progress, |s| s.done_bytes > 50_000_000).await;
+    run.cancel.cancel();
+    run.task.await.unwrap().unwrap_err();
+    assert!(saved.list()[0].replace);
+
+    let run = begin(resumed(start), &saved);
+    until(&run.progress, |s| s.done_bytes > 0).await;
+    assert!(run.progress.snapshot().done_bytes > 8_000_000, "kept");
+    run.task.await.unwrap().unwrap();
+    assert_files(&dest, &files);
+}
+
+#[tokio::test]
+async fn resuming_a_download_never_takes_over_your_file() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let (zip, _) = big_zip();
+    let server = TestServer::start().await;
+    server.add_file("/a", zip.clone(), slow());
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("a.zip");
+    let saved = Saved::new(d.path().join("list.json"));
+    let start = job(&server.url("/a"), Action::Download, &dest.to_string_lossy());
+    let run = begin(start.clone(), &saved);
+    until(&run.progress, |s| s.done_bytes > 40_000_000).await;
+    run.cancel.cancel();
+    run.task.await.unwrap().unwrap_err();
+
+    std::fs::write(&dest, b"mine").unwrap();
+    let e = begin(resumed(start.clone()), &saved)
+        .task
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(e.message.contains("already there") && e.can_resume, "{e:?}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
+
+    std::fs::remove_file(&dest).unwrap();
+    begin(resumed(start), &saved).task.await.unwrap().unwrap();
+    assert!(std::fs::read(&dest).unwrap() == zip);
 }

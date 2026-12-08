@@ -127,7 +127,7 @@ pub async fn extract_stream_versioned(
         Some(jo) if had_journal => Some(Arc::new(Journal::open_append(&jdir, jo.durable)?)),
         Some(jo) => Some(Arc::new(Journal::create(&jdir, &header, jo.durable)?)),
     };
-    let mode = if restarting {
+    let mode = if restarting || journal_opts.as_ref().is_some_and(|j| j.overwrite) {
         OpenMode::Truncate
     } else if had_journal {
         OpenMode::Resume

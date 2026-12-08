@@ -82,4 +82,9 @@ pub trait RangeSource: Send + Sync {
     fn bytes_received(&self) -> u64 {
         0
     }
+    /// True while requests are deliberately waiting (paused, or the link needs attention).
+    /// Nothing measured meanwhile says anything about the connection.
+    fn held(&self) -> bool {
+        false
+    }
 }

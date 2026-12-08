@@ -17,8 +17,9 @@ jobs:
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::the tag is $GITHUB_REF_NAME but Cargo.toml says $version"
+          app=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ] || [ "$app" != "$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, Cargo.toml says $version, app/Cargo.toml says $app"
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
@@ -38,7 +39,11 @@ jobs:
         with:
           name: zipstream-${{ matrix.name }}
           path: zipstream-*.tar.gz
-      # Windows: only the setup wizard is published.
+      # Windows: only the setup wizard is published. It contains the app and the command line.
+      - name: Build the app
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: cargo build --release --locked
       - name: Build the setup wizard
         if: runner.os == 'Windows'
         shell: pwsh

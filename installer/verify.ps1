@@ -12,7 +12,7 @@ Write-Host "== install"
 $p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath,startmenu /LOG=`"$env:RUNNER_TEMP\setup.log`"" -Wait -PassThru
 if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exit code $($p.ExitCode)" }
 
-foreach ($f in 'zipstream.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe') {
+foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe') {
     if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
 }
 $v = & (Join-Path $dir 'zipstream.exe') --version
@@ -21,6 +21,17 @@ if ($v -notmatch '^zipstream \d+\.\d+\.\d+') { throw "unexpected --version outpu
 if ((Get-UserPath) -notlike "*$dir*") { throw 'install folder is not on the user PATH' }
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ZipStream\ZipStream terminal.lnk'
 if (-not (Test-Path $shortcut)) { throw 'Start Menu shortcut missing' }
+$appShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ZipStream\ZipStream.lnk'
+if (-not (Test-Path $appShortcut)) { throw 'Start Menu shortcut for the app missing' }
+
+Write-Host "== the window starts and stays up"
+$app = Start-Process (Join-Path $dir 'ZipStreamApp.exe') -PassThru
+Start-Sleep -Seconds 8
+$app.Refresh()
+if ($app.HasExited) { throw "ZipStreamApp.exe exited on its own with code $($app.ExitCode)" }
+Write-Host "window title: '$($app.MainWindowTitle)'"
+Stop-Process -Id $app.Id -Force
+Start-Sleep -Seconds 3
 
 Write-Host "== upgrade over the existing install (same AppId)"
 $p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath /LOG=`"$env:RUNNER_TEMP\setup2.log`"" -Wait -PassThru
@@ -32,7 +43,10 @@ Write-Host "== uninstall"
 $p = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
 Start-Sleep -Seconds 3
-if (Test-Path (Join-Path $dir 'zipstream.exe')) { throw 'zipstream.exe still present after uninstall' }
+foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe') {
+    if (Test-Path (Join-Path $dir $f)) { throw "$f still present after uninstall" }
+}
+if (Test-Path $appShortcut) { throw 'app shortcut not removed' }
 if ((Get-UserPath) -like "*$dir*") { throw 'PATH entry not removed by uninstall' }
 if (Test-Path $shortcut) { throw 'Start Menu shortcut not removed' }
 Write-Host 'installer OK'

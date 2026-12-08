@@ -130,12 +130,8 @@ fn free_folder(parent: &Path, name: &str) -> String {
 
 /// A file to download to. One with an unfinished download (`.zsj`) is offered again.
 fn free_file(parent: &Path, name: &str) -> String {
-    let unfinished = |p: &Path| {
-        let mut s = p.as_os_str().to_owned();
-        s.push(".zsj");
-        Path::new(&s).exists()
-    };
-    free_path(parent, name, true, |p| p.exists() && !unfinished(p))
+    // An unfinished download works on `.zsdl`, so anything at the name itself is in the way.
+    free_path(parent, name, true, |p| p.exists())
         .to_string_lossy()
         .into_owned()
 }
@@ -316,8 +312,9 @@ mod tests {
         assert!(free_file(p, "a.zip").ends_with("a (2).zip"));
         assert!(free_file(p, "b.zip").ends_with("b.zip"));
         // An unfinished download is continued under the same name.
-        std::fs::write(p.join("a.zip.zsj"), b"x").unwrap();
-        assert!(free_file(p, "a.zip").ends_with("a.zip"));
+        std::fs::write(p.join("b.zip.zsj"), b"x").unwrap();
+        std::fs::write(p.join("b.zip.zsdl"), b"x").unwrap();
+        assert!(free_file(p, "b.zip").ends_with("b.zip"));
 
         std::fs::create_dir(p.join("f")).unwrap();
         assert!(free_folder(p, "f").ends_with("f"), "empty folders are fine");

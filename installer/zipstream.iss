@@ -38,6 +38,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
+UninstallDisplayIcon={app}\ZipStreamApp.exe
+SetupIconFile=..\app\icons\icon.ico
 ChangesEnvironment=yes
 CloseApplications=yes
 
@@ -47,21 +49,28 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "addtopath"; Description: "Add ZipStream to my PATH (so you can type ""zipstream"" in any terminal)"; GroupDescription: "Options:"
 Name: "startmenu"; Description: "Create a Start Menu shortcut that opens a terminal ready to use ZipStream"; GroupDescription: "Options:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\zipstream.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\app\target\release\ZipStreamApp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-; ZipStream is a command-line program for now, so the shortcut opens PowerShell with the
-; install folder on PATH and the help text showing.
+Name: "{autoprograms}\{#MyAppName}\ZipStream"; Filename: "{app}\ZipStreamApp.exe"; Comment: "Download and extract archives"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\ZipStreamApp.exe"; Tasks: desktopicon
+; The command-line program: this shortcut opens PowerShell with the install folder on PATH
+; and the help text showing.
 Name: "{autoprograms}\{#MyAppName}\ZipStream terminal"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
   Parameters: "-NoExit -ExecutionPolicy Bypass -Command ""$env:Path += ';{app}'; Set-Location $HOME\Downloads; zipstream --help"""; \
   WorkingDir: "{userdocs}"; Comment: "Open a terminal with ZipStream ready to use"; Tasks: startmenu
 Name: "{autoprograms}\{#MyAppName}\Read me"; Filename: "{app}\README.md"; Tasks: startmenu
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"; Tasks: startmenu
+
+[Run]
+Filename: "{app}\ZipStreamApp.exe"; Description: "Open ZipStream"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const

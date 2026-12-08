@@ -45,7 +45,7 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-header > label, #dest-label {
+header > label, #dest-label, #link-panel label, #retry-form label {
   display: block;
   margin-bottom: 6px;
   font-weight: 600;
@@ -66,7 +66,10 @@ h1 {
   line-height: 1.3;
 }
 
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
 p { margin: 0 0 12px; max-width: 62ch; }
+.error { margin: 6px 0 0; font-weight: 600; }
+.error:empty { display: none; }
 .muted { color: var(--muted); }
 .breakable { overflow-wrap: anywhere; }
 
@@ -100,7 +103,15 @@ button.primary {
 }
 
 #empty {
-  height: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+#drop {
+  flex: 1;
+  min-height: 150px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -109,7 +120,7 @@ button.primary {
   border-radius: 10px;
 }
 
-body.dragging #empty, body.dragging main { border-color: var(--accent); }
+body.dragging #drop { border-color: var(--accent); }
 body.dragging main { box-shadow: inset 0 0 0 3px var(--accent); }
 
 form { margin-top: 20px; }
@@ -148,7 +159,16 @@ fieldset {
   text-overflow: ellipsis;
 }
 
-#recent { min-height: calc(6 * 1.5em); margin: 16px 0; }
+#recent { margin: 16px 0 0; }
+#link-panel { margin-top: 12px; }
+#retry-form { margin-top: 16px; }
+
+#unfinished-list { margin: 0; padding: 0; list-style: none; }
+#unfinished-list li { padding: 10px 0; border-top: 1px solid var(--line); }
+#unfinished-list .what { display: flex; align-items: center; gap: 8px; }
+#unfinished-list .text { flex: 1; min-width: 0; }
+#unfinished-list .text div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#unfinished-list form { margin-top: 8px; }
 #recent li:first-child { color: var(--ink); }
 
 .notes li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

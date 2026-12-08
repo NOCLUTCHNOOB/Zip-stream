@@ -165,3 +165,22 @@ file the extraction creates (and removes the record when a partial file is delet
 *finished* and that has since changed size is extracted again (that is how resume repairs).
 Journals from older versions have no such records, so resuming one after a hard kill can stop
 with "already exists"; `--restart` gets past it.
+
+## The window, pause and new links (step 3, 2026-12-08)
+
+- Tauri 2 in `app/`, its own workspace, so the engine builds and tests without a desktop toolkit.
+  Logic is in `crates/zs-app`. The binary is `ZipStreamApp` because Windows would not tell
+  `ZipStream.exe` from `zipstream.exe`.
+- Pause is not stop: requests wait inside `HttpSource` (`zs-net/src/control.rs`), so every reader,
+  decoder and half-written file keeps its place. The scheduler skips measurements while held.
+- Expiry (401/403/404/410, or a web page instead of the file) first retries the link the user
+  gave, which may redirect to a fresh address; then it waits for a new one. Outages are retried
+  every 15 s. Only front ends that call `hold_on_failure` do this.
+- Mirrors stamp the same file differently, so an ETag mismatch is checked by comparing bytes
+  rather than refused. The samples are saved with the unfinished run; without them a resume after
+  closing could not tell a mirror from another file (and unstamped servers only offer the size).
+- "Replace files" on a new run means start over; on a resumed run it only permits replacing what
+  is in the way, never discarding progress.
+- Not done: resuming inside a half-written zip entry after the app was closed (needs decoder
+  checkpoints), 7z/RAR resume, passwords, a queue, a pop-up notification (taskbar flash only).
+

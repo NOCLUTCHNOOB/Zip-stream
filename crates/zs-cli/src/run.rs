@@ -68,6 +68,7 @@ fn extract_request(args: &ExtractArgs, dest: PathBuf) -> ExtractRequest {
     ExtractRequest {
         dest,
         restart: args.restart,
+        overwrite: false,
         verify: args.verify,
         durable: args.durable,
         check_space: !args.no_space_check,
@@ -204,6 +205,7 @@ pub async fn get(args: GetArgs, cancel: CancellationToken) -> Result<()> {
             .out
             .unwrap_or_else(|| PathBuf::from(default_out_name(&url))),
         overwrite: args.overwrite,
+        replace: false,
         partial_suffix: args.partial_suffix,
         crc32: args.crc32,
     };

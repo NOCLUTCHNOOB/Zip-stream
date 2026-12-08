@@ -19,9 +19,15 @@
 
   <main>
     <section id="empty" class="view">
-      <h1>Drop an archive or a folder here</h1>
-      <p>Or paste a download link above. ZipStream unpacks an archive while it downloads,
-         so you only need room for the files inside it.</p>
+      <div id="drop">
+        <h1>Drop an archive or a folder here</h1>
+        <p>Or paste a download link above. ZipStream unpacks an archive while it downloads,
+           so you only need room for the files inside it.</p>
+      </div>
+      <div id="unfinished" hidden>
+        <h2>Unfinished</h2>
+        <ul id="unfinished-list"></ul>
+      </div>
     </section>
 
     <section id="looking" class="view" hidden>
@@ -65,17 +71,37 @@
         <span id="amount"></span>
         <span id="files"></span>
       </div>
+      <p id="waiting" class="note" role="status" hidden></p>
+      <div id="link-panel" hidden>
+        <label for="new-link">New link for the same file</label>
+        <div class="row">
+          <input id="new-link" type="text" spellcheck="false" autocomplete="off">
+          <button id="use-link" type="button">Use new link</button>
+        </div>
+        <p id="link-error" class="error" role="alert"></p>
+      </div>
+      <div class="row buttons">
+        <button id="pause" type="button" class="primary">Pause</button>
+        <button id="stop" type="button">Stop</button>
+      </div>
       <ul id="recent" class="names"></ul>
-      <button id="stop" type="button">Stop</button>
     </section>
 
     <section id="result" class="view" hidden>
       <h1 id="headline" class="breakable" role="status"></h1>
       <p id="result-text" class="muted breakable"></p>
       <ul id="notes" class="notes" hidden></ul>
+      <form id="retry-form" hidden>
+        <label for="retry-link">New link, if the old one has expired</label>
+        <div class="row">
+          <input id="retry-link" type="text" spellcheck="false" autocomplete="off">
+          <button type="submit">Resume with new link</button>
+        </div>
+      </form>
       <div class="row buttons">
         <button id="open" type="button" class="primary">Open folder</button>
-        <button id="again" type="button">Back</button>
+        <button id="retry" type="button" class="primary">Resume</button>
+        <button id="again" type="button">Done</button>
       </div>
     </section>
   </main>

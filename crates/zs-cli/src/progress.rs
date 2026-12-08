@@ -92,6 +92,18 @@ impl ProgressSink for CliProgress {
                     None => self.plain_line(false),
                 }
             }
+            ProgressEvent::Resumed {
+                entries,
+                compressed,
+            } => {
+                self.entries_done.fetch_add(entries, Ordering::Relaxed);
+                self.fetched.fetch_add(compressed, Ordering::Relaxed);
+                if let Some(b) = &self.bar {
+                    b.inc(compressed);
+                    b.reset_eta();
+                    b.set_message(self.message());
+                }
+            }
             ProgressEvent::EntryStarted { .. } => {}
             ProgressEvent::EntryDone { .. } => {
                 self.entries_done.fetch_add(1, Ordering::Relaxed);

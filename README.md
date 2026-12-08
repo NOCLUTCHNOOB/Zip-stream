@@ -15,7 +15,26 @@ already on your computer can be extracted too.
 - **macOS / Linux:** download the `.tar.gz` for your system from the release, unpack it and run
   `./zipstream`. On macOS you may need to allow it once in System Settings > Privacy & Security.
 
-## Use
+## The app (Windows)
+
+Open **ZipStream** from the Start Menu. Paste a download link, or drop a file or a folder on the
+window. It offers what makes sense: **Download and extract**, **Download only**, or **Extract**.
+
+- **Pause / Resume** carries on from the exact point while the app stays open.
+- **Link expired?** The app waits and tells you. Copy a fresh link for the same file, paste it
+  and it continues. The new file is compared with what you already have; a different file is
+  refused. The comparison samples pieces, it does not re-download everything.
+- **Closed the app?** The run is listed under *Unfinished*. A download continues where it
+  stopped. An extraction keeps every finished file, but one that was only halfway starts again.
+  7z and RAR archives start from the beginning.
+- The links of unfinished runs are kept in a file only your user can read
+  (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).
+
+The window uses Microsoft Edge WebView2, which Windows 11 and current Windows 10 already have.
+macOS and Linux releases contain the command line only; the app builds on Linux from `app/`
+(needs `libwebkit2gtk-4.1-dev`).
+
+## Command line
 
 ```
 zipstream extract https://example.com/big.zip ./out          # zip: parallel, ranged

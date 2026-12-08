@@ -10,9 +10,10 @@ publish.workspace = true
 
 [dependencies]
 zs-engine.workspace = true
+tokio = { workspace = true, features = ["time", "macros"] }
 serde = { workspace = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
-tokio.workspace = true
 zs-testkit.workspace = true

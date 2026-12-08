@@ -15,6 +15,8 @@ pub struct DownloadRequest {
     pub out: PathBuf,
     /// Replace an existing file and ignore an interrupted download.
     pub overwrite: bool,
+    /// The finished file may replace an existing one; an interrupted download is continued.
+    pub replace: bool,
     /// Write to `<out>.zsdl` and rename when finished.
     pub partial_suffix: bool,
     /// Expected CRC32 of the whole file.
@@ -26,6 +28,7 @@ impl DownloadRequest {
         Self {
             out: out.into(),
             overwrite: false,
+            replace: false,
             partial_suffix: false,
             crc32: None,
         }
@@ -48,6 +51,7 @@ impl Opened {
             cfg: self.cfg,
             out: request.out,
             overwrite: request.overwrite,
+            replace: request.replace,
             partial_suffix: request.partial_suffix,
             crc32: request.crc32,
             progress: progress.clone(),

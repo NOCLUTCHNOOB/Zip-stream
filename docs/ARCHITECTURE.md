@@ -27,6 +27,8 @@ URL -> zs-net  probe (1 KiB head, Range check, ETag/size identity)
 | zs-raw | Mode C direct writes |
 | zs-engine | what a link or local file is and how to handle it: `open` / `open_file`, then inspect, extract or download; folders of archives. Shared by every front end |
 | zs-cli | `zipstream extract | get | probe`: arguments, progress display, exit codes |
+| zs-app | what the window does, without a UI toolkit: look, run, progress, plain-language errors, the Unfinished list |
+| app/ (own workspace) | the Tauri window: commands, dialogs, and a page with no build step (`app/ui`) |
 | zs-testkit | test server with misbehaviours, fixture generators (dev only) |
 
 ## Rules that shape the code

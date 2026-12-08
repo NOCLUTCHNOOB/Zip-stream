@@ -5,16 +5,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
-use zs_app::{Action, CancellationToken, Done, Failure, Found, Job, Kind, Progress};
+use zs_app::{
+    Action, CancellationToken, Done, Failure, Found, Job, Kind, Progress, Saved, Unfinished,
+};
 
 #[derive(Default)]
 struct Shared {
     looking: CancellationToken,
     /// One job at a time.
-    running: Option<CancellationToken>,
+    running: Option<(CancellationToken, Arc<Progress>)>,
     /// The only folder the page can ask to have opened.
     result: Option<PathBuf>,
 }
@@ -42,33 +44,62 @@ async fn look(app: AppHandle, state: State<'_, App>, input: String) -> Result<Fo
     zs_app::look(&input, &downloads, cancel).await
 }
 
+fn saved(app: &AppHandle) -> Result<Saved, Failure> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| Saved::new(dir.join("unfinished.json")))
+        .map_err(|_| Failure::plain("Couldn't find a folder for ZipStream's own data."))
+}
+
+/// Tells the user, also when the window is not in front, that the run waits for them.
+fn call_attention(app: &AppHandle, needed: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.set_title(if needed {
+        "Link expired - ZipStream"
+    } else {
+        "ZipStream"
+    });
+    let _ = window.request_user_attention(needed.then_some(UserAttentionType::Critical));
+}
+
 #[tauri::command]
 async fn start(app: AppHandle, state: State<'_, App>, job: Job) -> Result<Done, Failure> {
     let cancel = CancellationToken::new();
+    let progress = Arc::new(Progress::default());
+    let saved = saved(&app)?;
     {
         let mut s = state.lock();
         if s.running.is_some() {
             return Err(Failure::plain("Something is already running."));
         }
         s.looking.cancel();
-        s.running = Some(cancel.clone());
+        s.running = Some((cancel.clone(), progress.clone()));
         s.result = None;
     }
-    let progress = Arc::new(Progress::default());
     let ticker = {
         let (app, progress) = (app.clone(), progress.clone());
         tauri::async_runtime::spawn(async move {
+            let mut expired = false;
             loop {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                let _ = app.emit("progress", progress.snapshot());
+                let now = progress.snapshot();
+                if (now.state == "expired") != expired {
+                    expired = !expired;
+                    call_attention(&app, expired);
+                }
+                let _ = app.emit("progress", now);
             }
         })
     };
     // On its own task, so that a crash in it is reported instead of hanging the window.
-    let result = tauri::async_runtime::spawn(zs_app::run(job, cancel, progress))
+    let run = async move { zs_app::run_tracked(job, cancel, progress, &saved).await };
+    let result = tauri::async_runtime::spawn(run)
         .await
         .unwrap_or_else(|_| Err(Failure::plain("ZipStream hit an internal error.")));
     ticker.abort();
+    call_attention(&app, false);
     let mut s = state.lock();
     s.running = None;
     s.result = result.as_ref().ok().map(|done| done.folder.clone());
@@ -77,8 +108,47 @@ async fn start(app: AppHandle, state: State<'_, App>, job: Job) -> Result<Done, 
 
 #[tauri::command]
 fn stop(state: State<'_, App>) {
-    if let Some(cancel) = &state.lock().running {
+    if let Some((cancel, _)) = &state.lock().running {
         cancel.cancel();
+    }
+}
+
+fn current(state: &State<'_, App>) -> Option<Arc<Progress>> {
+    state.lock().running.as_ref().map(|(_, p)| p.clone())
+}
+
+#[tauri::command]
+fn pause(state: State<'_, App>) {
+    if let Some(progress) = current(&state) {
+        progress.pause();
+    }
+}
+
+#[tauri::command]
+fn resume(state: State<'_, App>) {
+    if let Some(progress) = current(&state) {
+        progress.resume();
+    }
+}
+
+#[tauri::command]
+async fn new_link(state: State<'_, App>, link: String) -> Result<(), Failure> {
+    match current(&state) {
+        Some(progress) => progress.new_link(&link).await,
+        None => Err(Failure::plain("Nothing is running.")),
+    }
+}
+
+#[tauri::command]
+fn unfinished(app: AppHandle) -> Vec<Unfinished> {
+    saved(&app).map(|s| s.list()).unwrap_or_default()
+}
+
+/// Takes it off the list. The files stay.
+#[tauri::command]
+fn forget(app: AppHandle, item: Unfinished) {
+    if let Ok(saved) = saved(&app) {
+        saved.remove(&item);
     }
 }
 
@@ -128,7 +198,7 @@ fn initial_input() -> Option<String> {
 
 fn main() {
     zs_app::init();
-    tauri::Builder::default()
+    let started = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(App::default())
@@ -136,6 +206,11 @@ fn main() {
             look,
             start,
             stop,
+            pause,
+            resume,
+            new_link,
+            unfinished,
+            forget,
             choose_file,
             choose_folder,
             choose_destination,
@@ -146,7 +221,13 @@ fn main() {
             let WindowEvent::CloseRequested { api, .. } = event else {
                 return;
             };
-            let Some(cancel) = window.state::<App>().lock().running.clone() else {
+            let running = window
+                .state::<App>()
+                .lock()
+                .running
+                .as_ref()
+                .map(|r| r.0.clone());
+            let Some(cancel) = running else {
                 return;
             };
             // Let the run stop and tidy up first, but never keep the window for long.
@@ -163,6 +244,9 @@ fn main() {
                 let _ = window.destroy();
             });
         })
-        .run(tauri::generate_context!())
-        .expect("could not start the ZipStream window");
+        .run(tauri::generate_context!());
+    if let Err(e) = started {
+        eprintln!("ZipStream could not start its window: {e}");
+        std::process::exit(1);
+    }
 }
