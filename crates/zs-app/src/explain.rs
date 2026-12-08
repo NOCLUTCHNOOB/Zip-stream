@@ -1,0 +1,111 @@
+//! Errors in words a person can act on.
+
+use std::io::ErrorKind;
+
+use serde::Serialize;
+use zs_engine::{scrub, Error};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    pub message: String,
+    /// The technical text, without secrets from the link.
+    pub detail: String,
+    /// The user pressed Stop; this is not an error.
+    pub stopped: bool,
+}
+
+impl Failure {
+    pub fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            detail: String::new(),
+            stopped: false,
+        }
+    }
+}
+
+const REPLACE: &str = "turn on \u{201c}Replace files that are already there\u{201d}";
+
+pub fn explain(e: &Error) -> Failure {
+    let detail = scrub(&e.to_string());
+    let lower = detail.to_lowercase();
+    let message = match e {
+        Error::Cancelled => "Stopped.".to_string(),
+        _ if lower.contains("encrypt") || lower.contains("password") => {
+            "This archive is password-protected. ZipStream can't open those yet.".into()
+        }
+        Error::HttpStatus(401 | 403) => {
+            "The server refused the link. It may have expired: copy a fresh one.".into()
+        }
+        Error::HttpStatus(404 | 410) => "The server has no file at that link.".into(),
+        Error::HttpStatus(code) => format!("The server answered with error {code}."),
+        Error::Network(_) => {
+            "Couldn't reach the server. Check your connection and try again.".into()
+        }
+        Error::RemoteChanged => format!(
+            "The file changed since the unfinished run here. Choose another place, or {REPLACE}."
+        ),
+        Error::Corrupt(_) | Error::CrcMismatch { .. } => format!("The file is damaged ({detail})."),
+        Error::Io(io) => {
+            match io.kind() {
+                ErrorKind::AlreadyExists => {
+                    let text = io.to_string();
+                    let name = text.split(" already exists").next().unwrap_or(&text);
+                    format!("\u{201c}{name}\u{201d} is already there. Choose another place, or {REPLACE}.")
+                }
+                ErrorKind::PermissionDenied => {
+                    "Not allowed to read or write there. Choose another folder.".into()
+                }
+                ErrorKind::StorageFull => "The disk is full.".into(),
+                ErrorKind::NotFound => detail.trim_start_matches("io: ").to_string(),
+                _ => detail.clone(),
+            }
+        }
+        Error::LimitExceeded(m) if m.contains("disk space") => {
+            "There isn't enough free disk space.".into()
+        }
+        Error::Unsupported(m) => capitalized(m),
+        _ => detail.clone(),
+    };
+    Failure {
+        message,
+        detail,
+        stopped: matches!(e, Error::Cancelled),
+    }
+}
+
+fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => format!(
+            "{}{}.",
+            first.to_uppercase(),
+            chars.as_str().trim_end_matches('.')
+        ),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_errors_say_what_to_do() {
+        let m = |e: Error| explain(&e).message;
+        assert!(m(Error::Unsupported("encrypted".into())).contains("password-protected"));
+        assert!(m(Error::HttpStatus(403)).contains("expired"));
+        let exists = std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "keep.txt already exists in the destination; choose another folder, or restart",
+        );
+        let got = m(Error::Io(exists));
+        assert!(
+            got.starts_with("\u{201c}keep.txt\u{201d} is already there"),
+            "{got}"
+        );
+        assert!(explain(&Error::Cancelled).stopped);
+        let f = explain(&Error::Network("GET http://h/f?token=SECRET failed".into()));
+        assert!(!f.detail.contains("SECRET") && !f.message.contains("SECRET"));
+    }
+}

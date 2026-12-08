@@ -1,0 +1,34 @@
+# The window. Its own workspace so that building and testing ZipStream itself needs no
+# desktop toolkit. What it does lives in crates/zs-app, where it is tested.
+[package]
+name = "zipstream-app"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+# Not "ZipStream": Windows would not tell it apart from zipstream.exe.
+name = "ZipStreamApp"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+# custom-protocol: serve the built-in pages, also when built with plain `cargo build`.
+tauri = { version = "2.13", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7"
+tokio = { version = "1", features = ["time"] }
+zs-app = { path = "../crates/zs-app" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Keep unwinding: writers delete partial files when they are dropped during a panic.
+panic = "unwind"
+strip = true

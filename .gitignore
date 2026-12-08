@@ -1,3 +1,5 @@
 /target
 **/*.rs.bk
 .zipstream/
+app/target/
+app/gen/

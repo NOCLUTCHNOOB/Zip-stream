@@ -30,7 +30,7 @@ zipstream extract ./Downloads ./out                          # every archive in 
 A folder run takes the archives directly inside the folder (chosen by file ending, so Word,
 Excel and APK files are left alone) and extracts each into its own folder under the target. An
 archive whose folder already has files is left alone and reported as not extracted. Local files
-are never modified. Local files and folders need a build newer than 0.1.3.
+are never modified. Local files and folders need version 0.1.4 or newer.
 
 Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; zip methods such as
 bzip2, xz, PPMd and AES encryption are refused with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with

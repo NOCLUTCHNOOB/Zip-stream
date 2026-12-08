@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZipStream</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <label for="source">Link or file to open</label>
+    <div class="row">
+      <input id="source" type="text" spellcheck="false" autocomplete="off"
+             placeholder="Paste a link or a path">
+      <button id="pick-file" type="button">Choose file</button>
+      <button id="pick-folder" type="button">Choose folder</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="empty" class="view">
+      <h1>Drop an archive or a folder here</h1>
+      <p>Or paste a download link above. ZipStream unpacks an archive while it downloads,
+         so you only need room for the files inside it.</p>
+    </section>
+
+    <section id="looking" class="view" hidden>
+      <p role="status">Looking…</p>
+    </section>
+
+    <section id="problem" class="view" hidden>
+      <h1 id="problem-text" role="alert"></h1>
+      <p id="problem-detail" class="muted breakable"></p>
+    </section>
+
+    <section id="found" class="view" hidden>
+      <h1 id="name" class="breakable"></h1>
+      <p id="facts" class="muted"></p>
+      <ul id="archives" class="names" hidden></ul>
+      <p id="note" class="note" hidden></p>
+
+      <form id="form" hidden>
+        <fieldset id="actions">
+          <legend class="visually-hidden">What to do</legend>
+          <label><input type="radio" name="action" value="extract"> <span id="extract-label"></span></label>
+          <label><input type="radio" name="action" value="download"> Download only</label>
+        </fieldset>
+        <label for="dest" id="dest-label">Save to</label>
+        <div class="row">
+          <input id="dest" type="text" spellcheck="false" autocomplete="off">
+          <button id="change" type="button">Change</button>
+        </div>
+        <label class="check"><input id="replace" type="checkbox"> Replace files that are already there</label>
+        <button id="go" type="submit" class="primary"></button>
+      </form>
+    </section>
+
+    <section id="running" class="view" hidden>
+      <h1 id="running-title" class="breakable"></h1>
+      <p id="running-archive" class="muted breakable" hidden></p>
+      <div id="zip" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100">
+        <canvas id="zip-canvas" aria-hidden="true"></canvas>
+      </div>
+      <div class="stats">
+        <span id="amount"></span>
+        <span id="files"></span>
+      </div>
+      <ul id="recent" class="names"></ul>
+      <button id="stop" type="button">Stop</button>
+    </section>
+
+    <section id="result" class="view" hidden>
+      <h1 id="headline" class="breakable" role="status"></h1>
+      <p id="result-text" class="muted breakable"></p>
+      <ul id="notes" class="notes" hidden></ul>
+      <div class="row buttons">
+        <button id="open" type="button" class="primary">Open folder</button>
+        <button id="again" type="button">Back</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="main.js"></script>
+</body>
+</html>

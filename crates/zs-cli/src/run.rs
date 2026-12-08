@@ -3,12 +3,12 @@
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use zs_engine::{
-    container_name, default_out_name, find_archives, holds_other_files, open, open_file,
-    parse_input, parse_url, scrub, CancellationToken, DownloadRequest, Error, ExtractReport,
-    ExtractRequest, FolderItem, Input, Opened, ProgressSink, Result, Settings,
+    container_name, default_out_name, extract_folder, find_archives, open, open_file, parse_input,
+    parse_url, scrub, CancellationToken, DownloadRequest, Error, ExtractReport, ExtractRequest,
+    FolderStep, FolderSummary, Input, Opened, ProgressSink, Result, Settings,
 };
 
 use crate::cli::{ExtractArgs, GetArgs, ProbeArgs};
@@ -110,7 +110,7 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
     let opened = match parse_input(&args.source)? {
         Input::Link(url) => open(&url, &settings, cancel).await?,
         Input::Path(path) if path.is_dir() => {
-            return extract_folder(&path, &args, &settings, cancel).await
+            return extract_all(&path, &args, &settings, cancel).await
         }
         Input::Path(path) => open_file(&path, &settings, cancel)?,
     };
@@ -118,9 +118,8 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
     extract_one(opened, request).await
 }
 
-/// One archive failing does not stop the others; only Ctrl-C does. Success means every
-/// archive was extracted by this run.
-async fn extract_folder(
+/// Success means every archive was extracted by this run.
+async fn extract_all(
     folder: &Path,
     args: &ExtractArgs,
     settings: &Settings,
@@ -134,44 +133,54 @@ async fn extract_folder(
             folder.display()
         )));
     }
-    let (mut done, mut skipped, mut failed) = (0, 0, 0);
-    for (
-        n,
-        FolderItem {
-            archive,
-            folder_name,
-        },
-    ) in items.into_iter().enumerate()
-    {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+    // The bar of the archive being extracted, to be closed before anything else is printed.
+    let current: Arc<Mutex<Option<Arc<CliProgress>>>> = Arc::default();
+    let close = |c: &Mutex<Option<Arc<CliProgress>>>| {
+        if let Some(p) = c.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            p.finish();
         }
-        let dest = args.dest.join(folder_name);
-        println!(
-            "[{}/{total}] {} -> {}",
-            n + 1,
-            archive.display(),
-            dest.display()
-        );
-        if !args.restart && holds_other_files(&dest) {
-            println!("not extracted: the folder already has files (--restart overwrites them)");
-            skipped += 1;
-            continue;
+    };
+    let request = extract_request(args, args.dest.clone());
+    let new_bar = {
+        let current = current.clone();
+        move || {
+            let (progress, sink) = new_progress();
+            *current.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
+            sink
         }
-        let result = match open_file(&archive, settings, cancel.clone()) {
-            Ok(opened) => extract_one(opened, extract_request(args, dest)).await,
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(()) => done += 1,
-            Err(e) if cancel.is_cancelled() => return Err(e),
-            Err(e) => {
-                eprintln!("error: {}: {}", archive.display(), scrub(&e.to_string()));
-                failed += 1;
+    };
+    let result = extract_folder(items, &request, settings, cancel, new_bar, |step| {
+        close(&current);
+        match step {
+            FolderStep::Started {
+                number,
+                total,
+                archive,
+                dest,
+            } => println!(
+                "[{number}/{total}] {} -> {}",
+                archive.display(),
+                dest.display()
+            ),
+            FolderStep::NotEmpty { .. } => {
+                println!("not extracted: the folder already has files (--restart overwrites them)")
             }
+            FolderStep::Extracted(report) => print_report(report, true),
+            FolderStep::Failed { archive, error } => eprintln!(
+                "error: {}: {}",
+                archive.display(),
+                scrub(&error.to_string())
+            ),
         }
-    }
-    println!("archives: {done} extracted, {skipped} skipped, {failed} failed");
+    })
+    .await;
+    close(&current);
+    let FolderSummary {
+        extracted,
+        skipped,
+        failed,
+    } = result?;
+    println!("archives: {extracted} extracted, {skipped} skipped, {failed} failed");
     if skipped + failed > 0 {
         return Err(Error::Io(std::io::Error::other(format!(
             "{} of {total} archives were not extracted",

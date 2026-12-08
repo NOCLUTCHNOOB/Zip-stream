@@ -23,7 +23,10 @@ use local::{open_local, LocalArchive};
 use zs_core::RangeSource;
 use zs_net::{probe_with, ClientOptions, ProbeOutcome};
 
-pub use batch::{default_folder_name, find_archives, holds_other_files, FolderItem};
+pub use batch::{
+    default_folder_name, extract_folder, find_archives, holds_other_files, FolderItem, FolderStep,
+    FolderSummary,
+};
 pub use download::DownloadRequest;
 pub use extract::{ExtractJob, ExtractRequest};
 pub use inspect::{Inspection, ZipSummary};

@@ -2,9 +2,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use zs_core::Result;
+use tokio_util::sync::CancellationToken;
+use zs_core::{Error, ProgressSink, Result};
 use zs_sink::{sanitize_entry_path, JOURNAL_DIR};
+use zs_zip::ExtractReport;
+
+use crate::{open_file, ExtractRequest, Settings};
 
 /// Chosen by name, not by content: Word, Excel, APK and JAR files are zips too, and nobody
 /// wants a folder run to unpack them. Longer endings come first.
@@ -87,6 +92,91 @@ pub fn find_archives(dir: &Path) -> Result<Vec<FolderItem>> {
 pub fn holds_other_files(dest: &Path) -> bool {
     !dest.join(JOURNAL_DIR).exists()
         && std::fs::read_dir(dest).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// What happens during [`extract_folder`], for display.
+pub enum FolderStep<'a> {
+    Started {
+        number: usize,
+        total: usize,
+        archive: &'a Path,
+        dest: &'a Path,
+    },
+    /// Left alone: its folder already has files.
+    NotEmpty {
+        archive: &'a Path,
+    },
+    Extracted(&'a ExtractReport),
+    Failed {
+        archive: &'a Path,
+        error: &'a Error,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderSummary {
+    pub extracted: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// Extracts each item into its folder under `request.dest`. One archive failing does not stop
+/// the others; only cancelling does. `progress` is asked for a sink once per archive that is
+/// really extracted.
+pub async fn extract_folder(
+    items: Vec<FolderItem>,
+    request: &ExtractRequest,
+    settings: &Settings,
+    cancel: CancellationToken,
+    mut progress: impl FnMut() -> Arc<dyn ProgressSink> + Send,
+    mut step: impl FnMut(FolderStep<'_>) + Send,
+) -> Result<FolderSummary> {
+    let total = items.len();
+    let mut summary = FolderSummary::default();
+    for (n, item) in items.into_iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let archive = item.archive.as_path();
+        let dest = request.dest.join(&item.folder_name);
+        step(FolderStep::Started {
+            number: n + 1,
+            total,
+            archive,
+            dest: &dest,
+        });
+        if !request.restart && holds_other_files(&dest) {
+            step(FolderStep::NotEmpty { archive });
+            summary.skipped += 1;
+            continue;
+        }
+        let one = ExtractRequest {
+            dest,
+            ..request.clone()
+        };
+        let result = match open_file(archive, settings, cancel.clone()) {
+            Ok(opened) => match opened.prepare_extract().await {
+                Ok(job) => job.run(one, progress()).await,
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(report) => {
+                step(FolderStep::Extracted(&report));
+                summary.extracted += 1;
+            }
+            Err(e) if cancel.is_cancelled() => return Err(e),
+            Err(error) => {
+                step(FolderStep::Failed {
+                    archive,
+                    error: &error,
+                });
+                summary.failed += 1;
+            }
+        }
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]

@@ -1,0 +1,18 @@
+[package]
+name = "zs-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# What the window does, without the window: no UI toolkit here, so it is tested everywhere.
+
+[dependencies]
+zs-engine.workspace = true
+serde = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true
+zs-testkit.workspace = true

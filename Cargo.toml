@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["fuzz"]
+exclude = ["fuzz", "app"]
 members = [
     "crates/zs-core",
     "crates/zs-net",
@@ -10,12 +10,13 @@ members = [
     "crates/zs-stream",
     "crates/zs-raw",
     "crates/zs-engine",
+    "crates/zs-app",
     "crates/zs-cli",
     "crates/zs-testkit",
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -51,6 +52,7 @@ zs-zip = { path = "crates/zs-zip" }
 zs-stream = { path = "crates/zs-stream" }
 zs-raw = { path = "crates/zs-raw" }
 zs-engine = { path = "crates/zs-engine" }
+zs-app = { path = "crates/zs-app" }
 zs-testkit = { path = "crates/zs-testkit" }
 
 [profile.release]

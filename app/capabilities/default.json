@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The page may only listen for events and call ZipStream's own commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

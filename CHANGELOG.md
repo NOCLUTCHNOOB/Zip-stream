@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (not released yet)
+
+## 0.1.4 (2026-12-08)
+
+The 0.1.4 programs report `0.1.3` with `--version`: the number in the source was not raised.
 
 - **Fix (data loss):** after an extraction stopped because one of your files already had the
   same name as an entry, running the same command again silently overwrote that file. A resumed
