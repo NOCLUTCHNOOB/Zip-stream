@@ -41,7 +41,7 @@ sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip
 zstd = "0.13"
 cap-std = "4"
 same-file = "1"
-compress-tools = { version = "0.16.1", default-features = false }
+compress-tools = { version = "0.16.2", default-features = false }
 
 zs-core = { path = "crates/zs-core" }
 zs-net = { path = "crates/zs-net" }
