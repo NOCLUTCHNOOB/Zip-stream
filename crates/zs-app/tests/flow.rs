@@ -486,6 +486,60 @@ async fn resuming_a_download_never_takes_over_your_file() {
     assert!(std::fs::read(&dest).unwrap() == zip);
 }
 
+/// Ends the whole test process with a message if the test is still going after `secs`, so a
+/// hang shows up in the logs (with what the test was doing) instead of stalling CI for hours.
+struct Watchdog(
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::Mutex<String>>,
+);
+
+impl Watchdog {
+    fn start(secs: u64, dest: std::path::PathBuf) -> Watchdog {
+        use std::sync::atomic::Ordering;
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let phase = Arc::new(std::sync::Mutex::new(String::from("starting")));
+        let (d, p) = (done.clone(), phase.clone());
+        std::thread::spawn(move || {
+            for _ in 0..secs * 10 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if d.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+            let phase = p.lock().map(|s| s.clone()).unwrap_or_default();
+            eprintln!("WATCHDOG: stuck for {secs}s in phase '{phase}'");
+            let mut stack = vec![dest];
+            while let Some(dir) = stack.pop() {
+                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let m = e.metadata().ok();
+                    eprintln!(
+                        "WATCHDOG: {:?} {:?} bytes",
+                        e.path(),
+                        m.as_ref().map(|m| m.len())
+                    );
+                    if m.is_some_and(|m| m.is_dir()) {
+                        stack.push(e.path());
+                    }
+                }
+            }
+            std::process::abort();
+        });
+        Watchdog(done, phase)
+    }
+
+    fn at(&self, what: &str) {
+        if let Ok(mut p) = self.1.lock() {
+            *p = what.to_string();
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[tokio::test]
 async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
     std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -496,14 +550,18 @@ async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
     let d = tempfile::tempdir().unwrap();
     let dest = d.path().join("out");
     let dest_text = dest.to_string_lossy().into_owned();
+    let dog = Watchdog::start(150, dest.clone());
+    dog.at("first run, waiting for progress");
     let saved = Saved::new(d.path().join("list.json"));
     let first = begin(
         job(&server.url("/a.zip"), Action::Extract, &dest_text),
         &saved,
     );
     until(&first.progress, |s| s.done_bytes > 100_000_000).await;
+    dog.at("first run, stopping");
     first.cancel.cancel();
     let stopped = first.task.await.unwrap().unwrap_err();
+    dog.at("first run stopped");
     assert!(stopped.stopped && stopped.can_resume, "{stopped:?}");
     // Not there yet, and not pretending to be.
     assert!(!dest.join("disk.img").exists());
@@ -518,7 +576,9 @@ async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
         resumed(job(&server.url("/a.zip"), Action::Extract, &dest_text)),
         &saved,
     );
+    dog.at("second run, waiting for progress");
     until(&second.progress, |s| s.done_bytes > 0).await;
+    dog.at("second run, finishing");
     // From the last saved position (every 64 MiB), not from the end of what was written.
     assert!(
         second.progress.snapshot().done_bytes >= 64 * 1024 * 1024,
@@ -526,6 +586,7 @@ async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
         second.progress.snapshot()
     );
     second.task.await.unwrap().unwrap();
+    dog.at("second run finished, checking the file");
     assert!(std::fs::read(dest.join("disk.img")).unwrap() == big);
     assert!(!dest.join("disk.img.zspart").exists());
     assert!(saved.list().is_empty());
