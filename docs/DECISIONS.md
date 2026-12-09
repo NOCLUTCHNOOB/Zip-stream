@@ -194,6 +194,9 @@ with "already exists"; `--restart` gets past it.
   used here) with its `block-boundary` feature stops there; the state is two small fields, and
   the 32 KiB window is read back from the partial file. Zstd has no such point: those entries
   start again.
+- Saving a position does not fsync (unless the run is `durable`): a stopped or killed app loses
+  nothing from the OS cache, and a power cut is caught by the CRC check below. A 64 MiB fsync
+  stalled a Windows CI run for minutes, which a restart-safe design should not depend on.
 - Before continuing, the partial file is re-read up to the saved length and its CRC32 compared
   with the note (a crash can leave data the disk never stored). A mismatch means that entry
   starts again. The whole-entry CRC is still checked at the end, and a bad one deletes the

@@ -7,6 +7,15 @@ use zs_app::{look, run, run_tracked, Action, CancellationToken, Job, Kind, Progr
 use zs_testkit::fixtures::{compressible, pseudo_random, tar_gz, zip_deflate, zip_stored, TarItem};
 use zs_testkit::{Behavior, TestServer};
 
+/// Writes straight to stderr: the test harness captures `eprintln!` and would lose it when
+/// the process is aborted.
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 fn job(input: &str, action: Action, dest: &str) -> Job {
     Job {
         input: input.into(),
@@ -168,6 +177,7 @@ async fn until(progress: &Progress, ready: impl Fn(&zs_app::Snapshot) -> bool) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    say!("until: gave up at {:?}", progress.snapshot());
     panic!("{:?}", progress.snapshot());
 }
 
@@ -493,15 +503,6 @@ struct Watchdog(
     Arc<std::sync::Mutex<String>>,
 );
 
-/// Writes straight to stderr: the test harness captures `eprintln!` and would lose it when
-/// the process is aborted.
-macro_rules! say {
-    ($($t:tt)*) => {{
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), $($t)*);
-    }};
-}
-
 impl Watchdog {
     fn start(secs: u64, dest: std::path::PathBuf) -> Watchdog {
         use std::sync::atomic::Ordering;
@@ -560,7 +561,8 @@ fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
         .unwrap();
     rt.block_on(big_file_continues(&dog, dir.path()));
     dog.at("the test is done, waiting for the runtime to shut down");
-    drop(rt);
+    // A stuck blocking thread must not be able to hold the test up for ever.
+    rt.shutdown_timeout(std::time::Duration::from_secs(30));
 }
 
 async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {

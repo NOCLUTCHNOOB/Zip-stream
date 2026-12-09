@@ -197,10 +197,14 @@ impl Journal {
         Ok(found)
     }
 
-    /// Saves a position and forces it to disk (they are far apart).
+    /// Saves a position. The file is written straight to the OS, so a restarted process sees
+    /// it; a power cut is covered by the CRC check before continuing, or by `durable`.
     pub fn checkpoint(&self, c: &Checkpoint) -> Result<()> {
-        self.write_line(c)?;
-        self.flush()
+        self.write_line(c)
+    }
+
+    pub fn is_durable(&self) -> bool {
+        self.durable
     }
 
     /// Opens an existing journal for appending, first cutting off a torn final line.

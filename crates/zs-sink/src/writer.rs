@@ -428,11 +428,14 @@ impl EntryWriter {
         Ok(())
     }
 
-    /// Makes what was written so far durable and returns its length and CRC32, to be
-    /// recorded. From now on an unfinished file is kept.
-    pub fn save_position(&mut self) -> Result<(u64, u32)> {
+    /// Returns the length and CRC32 of what was written so far, to be recorded, and from now
+    /// on keeps an unfinished file. With `sync` the data is forced to disk first; without it
+    /// a power cut can lose the tail, which the CRC check before continuing notices.
+    pub fn save_position(&mut self, sync: bool) -> Result<(u64, u32)> {
         let file = self.file.as_mut().ok_or(Error::Cancelled)?;
-        file.sync_data()?;
+        if sync {
+            file.sync_data()?;
+        }
         self.keep = true;
         Ok((self.written, self.hasher.clone().finalize()))
     }

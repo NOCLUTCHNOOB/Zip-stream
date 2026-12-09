@@ -79,8 +79,8 @@ impl Saver<'_> {
     }
 
     fn save(&mut self, writer: &mut EntryWriter, consumed: u64, bits: u8, buf: u8) -> Result<()> {
-        // The data first, then the note that says it is there.
-        let (len, crc) = writer.save_position()?;
+        // The data first (forced to disk only in durable mode), then the note.
+        let (len, crc) = writer.save_position(self.journal.is_durable())?;
         self.journal.checkpoint(&Checkpoint {
             part: self.entry.index,
             name: self.entry.name.clone(),
