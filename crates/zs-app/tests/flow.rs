@@ -493,6 +493,15 @@ struct Watchdog(
     Arc<std::sync::Mutex<String>>,
 );
 
+/// Writes straight to stderr: the test harness captures `eprintln!` and would lose it when
+/// the process is aborted.
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 impl Watchdog {
     fn start(secs: u64, dest: std::path::PathBuf) -> Watchdog {
         use std::sync::atomic::Ordering;
@@ -507,12 +516,12 @@ impl Watchdog {
                 }
             }
             let phase = p.lock().map(|s| s.clone()).unwrap_or_default();
-            eprintln!("WATCHDOG: stuck for {secs}s in phase '{phase}'");
+            say!("WATCHDOG: stuck for {secs}s in phase '{phase}'");
             let mut stack = vec![dest];
             while let Some(dir) = stack.pop() {
                 for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                     let m = e.metadata().ok();
-                    eprintln!(
+                    say!(
                         "WATCHDOG: {:?} {:?} bytes",
                         e.path(),
                         m.as_ref().map(|m| m.len())
