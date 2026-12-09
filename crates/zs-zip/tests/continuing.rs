@@ -16,11 +16,14 @@ use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOption
 
 const MIB: u64 = 1024 * 1024;
 
-/// Serves a zip, failing beyond `cut`.
+/// Serves a zip until `cut`, then stops the run (as pressing Stop or closing the app would).
+/// It cancels instead of failing: the reader retries a failing block a random number of
+/// times near the end, which would make these tests slow and unpredictable.
 struct Cut {
     inner: MemSource,
     cut: u64,
     served: AtomicU64,
+    stop: CancellationToken,
 }
 
 #[async_trait::async_trait]
@@ -31,6 +34,7 @@ impl RangeSource for Cut {
     async fn read_range(&self, range: ByteRange) -> Result<bytes::Bytes> {
         // The directory at the end stays readable.
         if range.end > self.cut && range.end < self.identity().total_len - 4096 {
+            self.stop.cancel();
             return Err(Error::Cancelled);
         }
         self.served.fetch_add(range.len(), Ordering::Relaxed);
@@ -75,10 +79,12 @@ struct Run {
 }
 
 async fn run_with(zip: &[u8], dest: &Path, cut: u64, restart: bool) -> Run {
+    let stop = CancellationToken::new();
     let src = Arc::new(Cut {
         inner: MemSource::new(zip.to_vec()).with_etag("\"one\""),
         cut,
         served: AtomicU64::new(0),
+        stop: stop.clone(),
     });
     let seen = Arc::new(Seen::default());
     let cfg = config();
@@ -92,7 +98,7 @@ async fn run_with(zip: &[u8], dest: &Path, cut: u64, restart: bool) -> Run {
                     dest: dest.to_path_buf(),
                     sink: SinkOptions::default(),
                     progress: seen.clone(),
-                    cancel: CancellationToken::new(),
+                    cancel: stop,
                     journal: Some(JournalOptions {
                         restart,
                         overwrite: false,
@@ -128,15 +134,14 @@ async fn interrupted(zip: Vec<u8>, want: &[u8], cuts: &[f64]) {
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     let len = zip.len() as u64;
-    let mut reached = 0;
     for part in cuts {
         let cut = (len as f64 * part) as u64;
         let r = run(&zip, &dest, cut).await;
         assert!(r.result.is_err(), "cut at {part} did not interrupt");
         assert!(!dest.join("big.bin").exists(), "looks finished at {part}");
-        assert!(partial_len(&dest, "big.bin") >= reached, "lost ground");
-        reached = partial_len(&dest, "big.bin");
-        assert!(reached > 0, "nothing kept at {part}");
+        // (The file can be shorter than at the last stop: what came after the saved
+        // position is cut off when a run continues, and written again.)
+        assert!(partial_len(&dest, "big.bin") > 0, "nothing kept at {part}");
     }
     let last = *cuts.last().unwrap();
     let r = run(&zip, &dest, u64::MAX).await;
