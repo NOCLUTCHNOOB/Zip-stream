@@ -540,19 +540,32 @@ impl Drop for Watchdog {
     }
 }
 
-#[tokio::test]
-async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
+#[test]
+fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
+    // The runtime is built by hand so that waiting for it to shut down is watched too.
+    let dir = tempfile::tempdir().unwrap();
+    let dog = Watchdog::start(150, dir.path().to_path_buf());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(big_file_continues(&dog, dir.path()));
+    dog.at("the test is done, waiting for the runtime to shut down");
+    drop(rt);
+}
+
+async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    dog.at("making the test data");
     let big = pseudo_random(77, 170_000_000);
     let zip = zip_stored(&[("disk.img", big.clone())]);
     let server = TestServer::start().await;
     server.add_file("/a.zip", zip.clone(), slow());
-    let d = tempfile::tempdir().unwrap();
-    let dest = d.path().join("out");
+    let d = root;
+    let dest = d.join("out");
     let dest_text = dest.to_string_lossy().into_owned();
-    let dog = Watchdog::start(150, dest.clone());
     dog.at("first run, waiting for progress");
-    let saved = Saved::new(d.path().join("list.json"));
+    let saved = Saved::new(d.join("list.json"));
     let first = begin(
         job(&server.url("/a.zip"), Action::Extract, &dest_text),
         &saved,
@@ -571,7 +584,7 @@ async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
     assert!(kept >= 64 * 1024 * 1024, "kept {kept}");
 
     // As after restarting the app: the bar starts where the file was left.
-    let saved = Saved::new(d.path().join("list.json"));
+    let saved = Saved::new(d.join("list.json"));
     let second = begin(
         resumed(job(&server.url("/a.zip"), Action::Extract, &dest_text)),
         &saved,
