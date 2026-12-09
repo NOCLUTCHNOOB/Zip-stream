@@ -485,3 +485,48 @@ async fn resuming_a_download_never_takes_over_your_file() {
     begin(resumed(start), &saved).task.await.unwrap().unwrap();
     assert!(std::fs::read(&dest).unwrap() == zip);
 }
+
+#[tokio::test]
+async fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let big = pseudo_random(77, 170_000_000);
+    let zip = zip_stored(&[("disk.img", big.clone())]);
+    let server = TestServer::start().await;
+    server.add_file("/a.zip", zip.clone(), slow());
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let dest_text = dest.to_string_lossy().into_owned();
+    let saved = Saved::new(d.path().join("list.json"));
+    let first = begin(
+        job(&server.url("/a.zip"), Action::Extract, &dest_text),
+        &saved,
+    );
+    until(&first.progress, |s| s.done_bytes > 100_000_000).await;
+    first.cancel.cancel();
+    let stopped = first.task.await.unwrap().unwrap_err();
+    assert!(stopped.stopped && stopped.can_resume, "{stopped:?}");
+    // Not there yet, and not pretending to be.
+    assert!(!dest.join("disk.img").exists());
+    let kept = std::fs::metadata(dest.join("disk.img.zspart"))
+        .unwrap()
+        .len();
+    assert!(kept >= 64 * 1024 * 1024, "kept {kept}");
+
+    // As after restarting the app: the bar starts where the file was left.
+    let saved = Saved::new(d.path().join("list.json"));
+    let second = begin(
+        resumed(job(&server.url("/a.zip"), Action::Extract, &dest_text)),
+        &saved,
+    );
+    until(&second.progress, |s| s.done_bytes > 0).await;
+    // From the last saved position (every 64 MiB), not from the end of what was written.
+    assert!(
+        second.progress.snapshot().done_bytes >= 64 * 1024 * 1024,
+        "{:?}",
+        second.progress.snapshot()
+    );
+    second.task.await.unwrap().unwrap();
+    assert!(std::fs::read(dest.join("disk.img")).unwrap() == big);
+    assert!(!dest.join("disk.img.zspart").exists());
+    assert!(saved.list().is_empty());
+}

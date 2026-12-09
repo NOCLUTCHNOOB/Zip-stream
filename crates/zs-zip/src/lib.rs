@@ -2,6 +2,7 @@
 
 pub mod bytes;
 pub mod central;
+mod continuing;
 pub mod decode;
 pub mod eocd;
 pub mod extract;

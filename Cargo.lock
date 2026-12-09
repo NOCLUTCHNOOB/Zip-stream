@@ -2683,6 +2683,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
+ "miniz_oxide",
  "reqwest",
  "tempfile",
  "tokio",

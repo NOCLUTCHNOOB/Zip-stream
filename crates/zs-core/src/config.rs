@@ -29,6 +29,10 @@ pub struct Config {
     /// Treat `connections` as a maximum and let the AIMD controller pick the active count
     /// (Mode B reader only).
     pub adaptive_connections: bool,
+    /// Zip entries at least this big (compressed) can be continued part-way after a restart.
+    pub checkpoint_min: u64,
+    /// How much output between two saved positions of such an entry.
+    pub checkpoint_every: u64,
 }
 
 impl Default for Config {
@@ -40,7 +44,9 @@ impl Default for Config {
             retries: 5,
             request_timeout: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(10),
-            max_entry_uncompressed: 64 * GIB,
+            // Large single files are normal (disk images, game data); the total limit, the
+            // ratio check and the free-space check still bound a hostile archive.
+            max_entry_uncompressed: 1024 * GIB,
             max_total_uncompressed: 1024 * GIB,
             max_ratio: 2000,
             max_entries: 5_000_000,
@@ -50,6 +56,8 @@ impl Default for Config {
                 .map_or(1, |n| n.get())
                 .min(4),
             adaptive_connections: false,
+            checkpoint_min: 64 * MIB,
+            checkpoint_every: 64 * MIB,
         }
     }
 }

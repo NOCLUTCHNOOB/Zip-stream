@@ -2,6 +2,7 @@
 //! large entries get their own multi-connection reader. Pure functions plus the synchronous
 //! decoder for one unit.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use zs_core::{ByteRange, Config, Error, ProgressEvent, ProgressSink, Result};
 use zs_sink::{DestRoot, Journal, JournalEntry, OpenMode, RelPath};
 
+use crate::continuing::{self, Start};
 use crate::decode::{io_to_error, run_entry};
 use crate::plan::ZipEntryPlan;
 
@@ -152,29 +154,47 @@ pub struct UnitCtx<'a> {
     /// `Truncate` when resuming over files of an earlier run, `CreateNew` otherwise.
     pub mode: OpenMode,
     pub journal: Option<&'a Journal>,
+    /// Entries decoded so that they can be continued later (by index), and the checked
+    /// positions of those an earlier run left unfinished.
+    pub(crate) continuable: &'a HashSet<usize>,
+    pub(crate) starts: &'a HashMap<usize, Start>,
+    pub(crate) checkpoint_every: u64,
     /// Test hook: `(finished counter, limit)`. Once `limit` entries finished, stop with
     /// `Cancelled`. Always `None` unless the `test-hooks` feature is on.
     pub abort_after: Option<(&'a AtomicU64, u64)>,
 }
 
-/// Decodes every entry of `unit` from `stream`, which starts at `unit.range.start`.
+/// Decodes every entry of `unit` from `stream`, which starts at `unit.range.start`. A
+/// continued entry is a unit of its own, starting where its remaining data does.
 /// Returns (files, bytes written). A failing entry removes its own partial file; entries
 /// finished before it stay (and are in the journal, which is only written after `finish`).
 pub fn run_unit<R: Read>(mut stream: R, unit: &Unit, ctx: &UnitCtx<'_>) -> Result<(u64, u64)> {
     let mut pos = unit.range.start;
     let (mut files, mut bytes) = (0u64, 0u64);
     for (e, rel) in &unit.entries {
-        if e.span.start < pos {
-            return Err(Error::Corrupt(format!("{}: overlapping entries", e.name)));
+        let start = ctx.starts.get(&e.index);
+        if start.is_none() {
+            if e.span.start < pos {
+                return Err(Error::Corrupt(format!("{}: overlapping entries", e.name)));
+            }
+            skip(&mut stream, e.span.start - pos)?;
         }
-        skip(&mut stream, e.span.start - pos)?;
         ctx.progress.on_event(ProgressEvent::EntryStarted {
             path: e.name.clone(),
         });
-        let writer = ctx
-            .root
-            .create_file(rel, Some(e.uncompressed_size), ctx.mode)?;
-        let n = run_entry((&mut stream).take(e.span.len()), e, writer)?;
+        let n = match ctx.journal {
+            Some(journal) if ctx.continuable.contains(&e.index) => {
+                let span = start.map_or(e.span, |s| continuing::rest_of(&s.saved, e));
+                let part = (&mut stream).take(span.len());
+                continuing::run(part, e, rel, start, ctx, journal)?
+            }
+            _ => {
+                let writer = ctx
+                    .root
+                    .create_file(rel, Some(e.uncompressed_size), ctx.mode)?;
+                run_entry((&mut stream).take(e.span.len()), e, writer)?
+            }
+        };
         if let Some(j) = ctx.journal {
             j.append(&JournalEntry {
                 i: e.index,

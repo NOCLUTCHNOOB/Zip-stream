@@ -327,7 +327,7 @@ enum Current {
     /// Skipped entry (link, special file, directory): any data is dropped.
     Skip,
     File {
-        writer: zs_sink::EntryWriter,
+        writer: Box<zs_sink::EntryWriter>,
         name: String,
         written: u64,
         mtime: Option<std::time::SystemTime>,
@@ -468,9 +468,11 @@ fn run_entries<R: Read + Seek>(
                         ctx.limits.check_entry(size, size)?;
                         ctx.progress
                             .on_event(ProgressEvent::EntryStarted { path: name.clone() });
-                        let writer = ctx
-                            .root
-                            .create_file(&rel, Some(size), OpenMode::CreateNew)?;
+                        let writer = Box::new(ctx.root.create_file(
+                            &rel,
+                            Some(size),
+                            OpenMode::CreateNew,
+                        )?);
                         Current::File {
                             writer,
                             name,
@@ -509,7 +511,7 @@ fn run_entries<R: Read + Seek>(
                 }) = current.take()
                 {
                     // `finish` refuses a file that ended short of its declared size.
-                    let n = writer.finish(None, mtime, mode)?;
+                    let n = (*writer).finish(None, mtime, mode)?;
                     ctx.progress.on_event(ProgressEvent::EntryDone {
                         path: name,
                         bytes: n,

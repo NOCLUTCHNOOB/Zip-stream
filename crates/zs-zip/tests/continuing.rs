@@ -1,0 +1,281 @@
+//! A big file inside a zip that was half done when the run ended continues where it was.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
+use zs_core::{
+    ByteRange, ByteStream, Config, Error, ProgressEvent, ProgressSink, RangeSource, Result,
+    SourceIdentity,
+};
+use zs_sink::SinkOptions;
+use zs_testkit::fixtures::{compressible, pseudo_random, zip_deflate, zip_stored, zip_zstd};
+use zs_testkit::MemSource;
+use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOptions};
+
+const MIB: u64 = 1024 * 1024;
+
+/// Serves a zip, failing beyond `cut`.
+struct Cut {
+    inner: MemSource,
+    cut: u64,
+    served: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl RangeSource for Cut {
+    fn identity(&self) -> &SourceIdentity {
+        self.inner.identity()
+    }
+    async fn read_range(&self, range: ByteRange) -> Result<bytes::Bytes> {
+        // The directory at the end stays readable.
+        if range.end > self.cut && range.end < self.identity().total_len - 4096 {
+            return Err(Error::Cancelled);
+        }
+        self.served.fetch_add(range.len(), Ordering::Relaxed);
+        self.inner.read_range(range).await
+    }
+    async fn read_suffix(&self, n: u64) -> Result<bytes::Bytes> {
+        self.inner.read_suffix(n).await
+    }
+    async fn open_full_stream(&self) -> Result<ByteStream> {
+        self.inner.open_full_stream().await
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    already: AtomicU64,
+}
+
+impl ProgressSink for Seen {
+    fn on_event(&self, e: ProgressEvent) {
+        if let ProgressEvent::Resumed { compressed, .. } = e {
+            self.already.store(compressed, Ordering::Relaxed);
+        }
+    }
+}
+
+fn config() -> Config {
+    Config {
+        block_size: 64 * 1024,
+        window_bytes: 1024 * 1024,
+        batch_target: 256 * 1024,
+        checkpoint_min: MIB,
+        checkpoint_every: MIB / 2,
+        ..Config::default()
+    }
+}
+
+struct Run {
+    result: Result<ExtractReport>,
+    served: u64,
+    already: u64,
+}
+
+async fn run_with(zip: &[u8], dest: &Path, cut: u64, restart: bool) -> Run {
+    let src = Arc::new(Cut {
+        inner: MemSource::new(zip.to_vec()).with_etag("\"one\""),
+        cut,
+        served: AtomicU64::new(0),
+    });
+    let seen = Arc::new(Seen::default());
+    let cfg = config();
+    let result = match plan_zip(&*src, &cfg).await {
+        Ok(plan) => {
+            extract_zip(
+                src.clone(),
+                plan,
+                ExtractOptions {
+                    cfg,
+                    dest: dest.to_path_buf(),
+                    sink: SinkOptions::default(),
+                    progress: seen.clone(),
+                    cancel: CancellationToken::new(),
+                    journal: Some(JournalOptions {
+                        restart,
+                        overwrite: false,
+                        verify: false,
+                        durable: false,
+                    }),
+                    check_space: false,
+                },
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    Run {
+        result,
+        served: src.served.load(Ordering::Relaxed),
+        already: seen.already.load(Ordering::Relaxed),
+    }
+}
+
+async fn run(zip: &[u8], dest: &Path, cut: u64) -> Run {
+    run_with(zip, dest, cut, false).await
+}
+
+fn partial_len(dest: &Path, name: &str) -> u64 {
+    std::fs::metadata(dest.join(format!("{name}.zspart")))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// Interrupts at each point of `cuts` (fractions of the archive) in turn, then finishes.
+async fn interrupted(zip: Vec<u8>, want: &[u8], cuts: &[f64]) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let len = zip.len() as u64;
+    let mut reached = 0;
+    for part in cuts {
+        let cut = (len as f64 * part) as u64;
+        let r = run(&zip, &dest, cut).await;
+        assert!(r.result.is_err(), "cut at {part} did not interrupt");
+        assert!(!dest.join("big.bin").exists(), "looks finished at {part}");
+        assert!(partial_len(&dest, "big.bin") >= reached, "lost ground");
+        reached = partial_len(&dest, "big.bin");
+        assert!(reached > 0, "nothing kept at {part}");
+    }
+    let last = *cuts.last().unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), want);
+    assert!(!dest.join("big.bin.zspart").exists());
+    assert!(!dest.join(".zipstream").exists());
+    // Most of what came before the last cut is not fetched again.
+    let enough = (len as f64 * last) as u64 - 2 * MIB;
+    assert!(r.already >= enough, "resumed at {} of {len}", r.already);
+    assert!(r.served <= len - r.already + MIB, "fetched {}", r.served);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_file_continues() {
+    let data = pseudo_random(1, 12 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone())]);
+    interrupted(zip, &data, &[0.4, 0.8]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deflated_file_continues() {
+    let data = compressible(2, 40 * MIB as usize);
+    let zip = zip_deflate(&[("big.bin", data.clone())]);
+    interrupted(zip, &data, &[0.3, 0.55, 0.8]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deflate_continues_from_many_different_places() {
+    // Text and noise in turns, so there are blocks of every kind.
+    let mut data = Vec::new();
+    for i in 0..12u64 {
+        data.extend(compressible(i, MIB as usize));
+        data.extend(pseudo_random(i, MIB as usize / 3));
+    }
+    let zip = zip_deflate(&[("big.bin", data.clone())]);
+    let cuts: Vec<f64> = (4..20).map(|i| f64::from(i) / 20.0).collect();
+    interrupted(zip, &data, &cuts).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_around_the_big_one_are_unaffected() {
+    let big = pseudo_random(3, 8 * MIB as usize);
+    let small = compressible(4, 1000);
+    let zip = zip_deflate(&[
+        ("a.txt", small.clone()),
+        ("big.bin", big.clone()),
+        ("z.txt", small.clone()),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    run(&zip, &dest, u64::MAX).await.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), big);
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), small);
+    assert_eq!(std::fs::read(dest.join("z.txt")).unwrap(), small);
+}
+
+async fn half_done(zip: &[u8], dest: &Path) {
+    assert!(run(zip, dest, zip.len() as u64 / 2).await.result.is_err());
+    assert!(partial_len(dest, "big.bin") > MIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_partial_file_is_written_again() {
+    let data = pseudo_random(5, 8 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    half_done(&zip, &dest).await;
+    let part = dest.join("big.bin.zspart");
+    let mut bytes = std::fs::read(&part).unwrap();
+    bytes[100] ^= 1;
+    std::fs::write(&part, bytes).unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert_eq!(r.already, 0);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_appeared_meanwhile_is_not_replaced() {
+    let data = pseudo_random(6, 8 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    half_done(&zip, &dest).await;
+    std::fs::write(dest.join("big.bin"), b"mine").unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    assert!(r.result.unwrap_err().to_string().contains("already exists"));
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), b"mine");
+    assert!(partial_len(&dest, "big.bin") > MIB, "progress is kept");
+    // Once it is out of the way, the run continues.
+    std::fs::remove_file(dest.join("big.bin")).unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert!(r.already > MIB);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_begins_again() {
+    let data = pseudo_random(7, 8 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    half_done(&zip, &dest).await;
+    let r = run_with(&zip, &dest, u64::MAX, true).await;
+    r.result.unwrap();
+    assert_eq!(r.already, 0);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert!(!dest.join("big.bin.zspart").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_data_leaves_nothing_behind() {
+    let data = compressible(8, 24 * MIB as usize);
+    let mut zip = zip_deflate(&[("big.bin", data)]);
+    let at = zip.len() * 3 / 4;
+    for b in &mut zip[at..at + 64] {
+        *b = 0xff;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let r = run(&zip, &dest, u64::MAX).await;
+    assert!(r.result.is_err());
+    assert!(!dest.join("big.bin").exists());
+    assert!(!dest.join("big.bin.zspart").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zstd_entries_start_again() {
+    let data = pseudo_random(9, 8 * MIB as usize);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    assert!(!dest.join("big.bin").exists());
+    assert!(!dest.join("big.bin.zspart").exists());
+    run(&zip, &dest, u64::MAX).await.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+}

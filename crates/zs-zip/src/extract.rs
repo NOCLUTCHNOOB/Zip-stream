@@ -1,6 +1,6 @@
 //! Mode A: entry-parallel extraction of a remote zip, straight to the final files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,9 +18,10 @@ use zs_sink::{
     LimitTracker, OpenMode, RelPath, SinkOptions, JOURNAL_DIR,
 };
 
+use crate::continuing::{self, Start};
 use crate::plan::{EntryKind, Method, ZipEntryPlan, ZipPlan};
 use crate::resume::{data_entries, header_for, plan_with_resume};
-use crate::units::{make_units, memory_plan, run_unit, CountedRead, UnitCtx};
+use crate::units::{make_units, memory_plan, run_unit, CountedRead, Unit, UnitCtx};
 
 pub struct ExtractOptions {
     pub cfg: Config,
@@ -285,20 +286,32 @@ pub async fn extract_zip(
             had_journal = true;
         }
     }
+    let mut saved = match &opts.journal {
+        Some(_) if had_journal => Journal::checkpoints(&jdir)?,
+        _ => HashMap::new(),
+    };
     let verify = opts.journal.as_ref().is_some_and(|j| j.verify);
     let (remaining, bytes_remaining) = plan_with_resume(&plan, &opts.dest, &done, verify);
     let compressed = |i: usize| plan.entries[i].compressed_size;
     let earlier = data_entries(&plan).map(compressed).sum::<u64>()
         - remaining.iter().copied().map(compressed).sum::<u64>();
     let finished = data_entries(&plan).count() - remaining.len();
-    if finished > 0 {
-        opts.progress.on_event(ProgressEvent::Resumed {
-            entries: finished as u64,
-            compressed: earlier,
-        });
-    }
     if opts.check_space {
-        ensure_space(&opts.dest, bytes_remaining, fake_free_space())?;
+        // Files that are half written need only the rest.
+        let kept: u64 = saved
+            .values()
+            .filter(|c| {
+                plan.entries
+                    .get(c.part)
+                    .is_some_and(|e| continuing::plausible(c, e))
+            })
+            .map(|c| c.len)
+            .sum();
+        ensure_space(
+            &opts.dest,
+            bytes_remaining.saturating_sub(kept),
+            fake_free_space(),
+        )?;
     }
     let journal: Option<Arc<Journal>> = match &opts.journal {
         None => None,
@@ -336,7 +349,65 @@ pub async fn extract_zip(
         resumed_bytes: prepared.resumed_bytes,
         ..ExtractReport::default()
     };
-    let units = make_units(prepared.work, opts.cfg.batch_target);
+    // Which entries save their position, and which continue from one.
+    let taken: HashSet<String> = if journal.is_some() {
+        plan.entries.iter().map(|e| e.name.to_lowercase()).collect()
+    } else {
+        HashSet::new()
+    };
+    let mut continuable = HashSet::new();
+    let mut starts = HashMap::new();
+    let mut fresh = Vec::new();
+    let mut units = Vec::new();
+    let mut part_done = 0u64;
+    for (e, rel) in prepared.work {
+        let old = saved
+            .remove(&e.index)
+            .filter(|c| continuing::plausible(c, &e));
+        if journal.is_some()
+            && (old.is_some()
+                || continuing::can_continue(&e, &rel, opts.cfg.checkpoint_min, &taken))
+        {
+            continuable.insert(e.index);
+        }
+        let Some(old) = old else {
+            fresh.push((e, rel));
+            continue;
+        };
+        let window = {
+            let root = prepared.root.clone();
+            let rel = rel.clone();
+            let (len, crc) = (old.len, old.crc);
+            tokio::task::spawn_blocking(move || {
+                root.check_partial(&rel, len, crc, continuing::WINDOW)
+            })
+            .await
+            .map_err(join_error)??
+        };
+        match window {
+            Some(window) => {
+                let range = continuing::rest_of(&old, &e);
+                part_done += range.start - e.span.start;
+                starts.insert(e.index, Start { saved: old, window });
+                units.push(Unit {
+                    range,
+                    entries: vec![(e, rel)],
+                });
+            }
+            // Changed or gone since: this file starts again.
+            None => fresh.push((e, rel)),
+        }
+    }
+    units.extend(make_units(fresh, opts.cfg.batch_target));
+    if finished > 0 || part_done > 0 {
+        opts.progress.on_event(ProgressEvent::Resumed {
+            entries: finished as u64,
+            compressed: earlier + part_done,
+        });
+    }
+    let continuable = Arc::new(continuable);
+    let starts = Arc::new(starts);
+    let every = opts.cfg.checkpoint_every;
     let mem = memory_plan(&opts.cfg, units.len());
     let abort = abort_limit().map(|n| (Arc::new(AtomicU64::new(0)), n));
     let mut first_err: Option<Error> = None;
@@ -388,6 +459,8 @@ pub async fn extract_zip(
         let handle = handle.clone();
         let journal = journal.clone();
         let abort = abort.clone();
+        let continuable = continuable.clone();
+        let starts = starts.clone();
         set.spawn(async move {
             let fetched = unit.range.len();
             let counted = Arc::new(AtomicU64::new(0));
@@ -398,6 +471,9 @@ pub async fn extract_zip(
                     progress: progress.as_ref(),
                     mode,
                     journal: journal.as_deref(),
+                    continuable: &continuable,
+                    starts: &starts,
+                    checkpoint_every: every,
                     abort_after: abort.as_ref().map(|(c, n)| (c.as_ref(), *n)),
                 };
                 // Bytes are reported as they are read, not when the whole unit ends.

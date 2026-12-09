@@ -337,7 +337,7 @@ async function start(next) {
         ? "Starting it again begins from the start for this kind of file."
         : job.action === "download"
           ? "Resume carries on from where it stopped, also after closing ZipStream."
-          : "Finished files are kept. A file that was only halfway starts again.";
+          : "Finished files are kept. A big file in a zip continues from its last saved point.";
       finished("Stopped", text, [], failure);
     } else {
       const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";

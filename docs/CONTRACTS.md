@@ -45,7 +45,7 @@ pub struct Config {
     pub retries: u32,                  // 5
     pub request_timeout: Duration,     // 30 s
     pub stall_timeout: Duration,       // 10 s
-    pub max_entry_uncompressed: u64,   // 64 GiB
+    pub max_entry_uncompressed: u64,   // 1 TiB
     pub max_total_uncompressed: u64,   // 1 TiB
     pub max_ratio: u64,                // 2000
     pub max_entries: u64,              // 5_000_000

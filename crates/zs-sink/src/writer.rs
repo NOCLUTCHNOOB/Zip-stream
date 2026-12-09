@@ -1,5 +1,7 @@
 //! The destination root and per-entry writers. Files are written straight to their final
-//! names (no temp or `.part` file); a writer that is dropped unfinished removes its file.
+//! names, and a writer that is dropped unfinished removes its file. The exception is a big
+//! file that can be continued after a restart: it is written as `<name>.zspart`, renamed
+//! when complete, and kept once a position in it has been saved.
 //!
 //! Every file-system operation goes through a `cap_std::fs::Dir` opened on the root, so the
 //! kernel (openat2/`RESOLVE_BENEATH` or an equivalent walk) keeps it inside the root even if
@@ -8,7 +10,7 @@
 //! and refuses symlinks that would stay inside the root as well.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
@@ -17,7 +19,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
 use zs_core::{Error, Result};
 
-use crate::journal::Journal;
+use crate::journal::{Journal, PARTIAL_SUFFIX};
 use crate::path::RelPath;
 
 #[derive(Clone, Debug)]
@@ -203,18 +205,14 @@ impl DestRoot {
         }
         let file = self.dir.open_with(&rel_path, &oo).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                std::io::Error::new(
-                    e.kind(),
-                    format!(
-                        "{name} already exists in the destination; \
-                         choose another folder, or restart to overwrite"
-                    ),
-                )
+                already_exists(&name)
             } else {
                 e
             }
         })?;
         let writer = EntryWriter {
+            final_rel: None,
+            keep: false,
             file: Some(file),
             dir: self.dir.clone(),
             rel: rel_path,
@@ -235,6 +233,144 @@ impl DestRoot {
         Ok(writer)
     }
 
+    /// Whether the file `rel` may be written under this mode, judged before the work is
+    /// done and again before the result is moved there.
+    fn check_target(
+        &self,
+        rel: &RelPath,
+        path: &Path,
+        expected: Option<u64>,
+        mode: OpenMode,
+    ) -> Result<()> {
+        let name = rel.to_unix_string();
+        let rel_path = rel.to_path_buf();
+        let found = match self.dir.symlink_metadata(&rel_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if !found.file_type().is_file() {
+            return Err(Error::UnsafePath(format!(
+                "{name} exists and is not a regular file"
+            )));
+        }
+        match mode {
+            OpenMode::Resume if self.may_resume(&name, &rel_path, expected) => {}
+            OpenMode::Truncate => {}
+            _ => return Err(already_exists(&name).into()),
+        }
+        if self.is_protected(path) {
+            return Err(Error::UnsafePath(format!(
+                "{name} would overwrite the archive being extracted; choose another folder"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::create_file`], writing to `<name>.zspart` until `finish`.
+    pub fn create_partial(
+        &self,
+        rel: &RelPath,
+        expected: Option<u64>,
+        mode: OpenMode,
+    ) -> Result<EntryWriter> {
+        let path = self.resolve_file(rel)?;
+        self.check_target(rel, &path, expected, mode)?;
+        let working = rel.with_suffix(PARTIAL_SUFFIX);
+        let mut writer = self.create_file(&working, expected, mode)?;
+        writer.final_rel = Some((
+            rel.clone(),
+            mode,
+            self.owned.contains(&rel.to_unix_string()),
+        ));
+        writer.name = rel.to_unix_string();
+        Ok(writer)
+    }
+
+    /// If `<name>.zspart` still starts with `len` bytes of CRC `crc`, returns its last
+    /// (up to) `tail` bytes of those; `None` if the file cannot be continued.
+    pub fn check_partial(
+        &self,
+        rel: &RelPath,
+        len: u64,
+        crc: u32,
+        tail: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let working = rel.with_suffix(PARTIAL_SUFFIX);
+        self.checked_path(&working)?;
+        let rel_path = working.to_path_buf();
+        let usable = self
+            .dir
+            .symlink_metadata(&rel_path)
+            .is_ok_and(|m| m.is_file() && m.len() >= len);
+        if !usable {
+            return Ok(None);
+        }
+        let mut file = self.dir.open(&rel_path)?;
+        let mut hasher = crc32fast::Hasher::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut left = len;
+        while left > 0 {
+            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            file.read_exact(&mut buf[..want])?;
+            hasher.update(&buf[..want]);
+            left -= want as u64;
+        }
+        if hasher.finalize() != crc {
+            return Ok(None);
+        }
+        let mut last = vec![0u8; tail.min(usize::try_from(len).unwrap_or(usize::MAX))];
+        file.seek(SeekFrom::Start(len - last.len() as u64))?;
+        file.read_exact(&mut last)?;
+        Ok(Some(last))
+    }
+
+    /// Continues a file that [`Self::check_partial`] accepted for the same `len` and `crc`.
+    pub fn continue_partial(
+        &self,
+        rel: &RelPath,
+        expected: Option<u64>,
+        mode: OpenMode,
+        len: u64,
+        crc: u32,
+    ) -> Result<EntryWriter> {
+        let path = self.resolve_file(rel)?;
+        self.check_target(rel, &path, expected, mode)?;
+        let working = rel.with_suffix(PARTIAL_SUFFIX);
+        let working_path = self.checked_path(&working)?;
+        if self.is_protected(&working_path) {
+            return Err(Error::UnsafePath(format!(
+                "{} is the archive being extracted",
+                working.to_unix_string()
+            )));
+        }
+        let rel_path = working.to_path_buf();
+        let mut oo = OpenOptions::new();
+        oo.write(true);
+        let mut file = self.dir.open_with(&rel_path, &oo)?;
+        // Whatever came after the saved position is written again.
+        file.set_len(len)?;
+        file.seek(SeekFrom::Start(len))?;
+        Ok(EntryWriter {
+            final_rel: Some((
+                rel.clone(),
+                mode,
+                self.owned.contains(&rel.to_unix_string()),
+            )),
+            keep: true,
+            file: Some(file),
+            dir: self.dir.clone(),
+            rel: rel_path,
+            path,
+            name: rel.to_unix_string(),
+            written: len,
+            hasher: crc32fast::Hasher::new_with_initial_len(crc, len),
+            expected,
+            finished: false,
+            journal: self.journal.clone(),
+        })
+    }
+
     fn may_resume(&self, name: &str, rel_path: &Path, expected: Option<u64>) -> bool {
         let empty = self
             .dir
@@ -246,6 +382,11 @@ impl DestRoot {
 }
 
 pub struct EntryWriter {
+    /// For a file written under a working name: where it belongs, the mode that decides
+    /// what may be there, and whether an earlier run created a file of that name.
+    final_rel: Option<(RelPath, OpenMode, bool)>,
+    /// A saved position exists: do not delete the unfinished file.
+    keep: bool,
     file: Option<File>,
     dir: Arc<Dir>,
     /// Path relative to the root, which is what every operation uses.
@@ -287,6 +428,20 @@ impl EntryWriter {
         Ok(())
     }
 
+    /// Makes what was written so far durable and returns its length and CRC32, to be
+    /// recorded. From now on an unfinished file is kept.
+    pub fn save_position(&mut self) -> Result<(u64, u32)> {
+        let file = self.file.as_mut().ok_or(Error::Cancelled)?;
+        file.sync_data()?;
+        self.keep = true;
+        Ok((self.written, self.hasher.clone().finalize()))
+    }
+
+    /// The content turned out to be bad: delete it even though a position was saved.
+    pub fn discard(mut self) {
+        self.keep = false;
+    }
+
     /// Verifies size and CRC, then applies mtime and permissions. On any mismatch the file is
     /// deleted and an error returned. Returns the number of bytes written.
     pub fn finish(
@@ -297,6 +452,7 @@ impl EntryWriter {
     ) -> Result<u64> {
         if let Some(exp) = self.expected {
             if self.written != exp {
+                self.keep = false;
                 return Err(Error::Corrupt(format!(
                     "{}: expected {exp} bytes, got {}",
                     self.name, self.written
@@ -305,6 +461,7 @@ impl EntryWriter {
         }
         if let Some(want) = expected_crc {
             if self.hasher.clone().finalize() != want {
+                self.keep = false;
                 return Err(Error::CrcMismatch {
                     path: self.name.clone(),
                 });
@@ -325,18 +482,62 @@ impl EntryWriter {
             #[cfg(not(unix))]
             let _ = mode;
         }
+        if let Some((target, open, ours)) = self.final_rel.take() {
+            self.move_to(&target, open, ours)?;
+        }
         self.finished = true;
         Ok(self.written)
     }
 }
 
+impl EntryWriter {
+    /// Gives a complete working file its real name.
+    fn move_to(&mut self, target: &RelPath, mode: OpenMode, was_ours: bool) -> Result<()> {
+        let name = target.to_unix_string();
+        let to = target.to_path_buf();
+        if let Ok(found) = self.dir.symlink_metadata(&to) {
+            // It may have appeared while we were writing.
+            let ours = found.is_file() && (found.len() == 0 || was_ours);
+            if !(mode == OpenMode::Truncate && found.is_file())
+                && !(mode == OpenMode::Resume && ours)
+            {
+                // Keep the finished data under its working name.
+                self.keep = true;
+                return Err(already_exists(&name).into());
+            }
+        }
+        let journal = self.journal.upgrade();
+        // Before the rename: if we are killed right after it, the file is known as ours.
+        if let Some(j) = &journal {
+            j.created(&name)?;
+        }
+        self.dir.rename(&self.rel, &self.dir, &to)?;
+        if let Some(j) = &journal {
+            j.removed(&format!("{name}{PARTIAL_SUFFIX}"))?;
+        }
+        Ok(())
+    }
+}
+
+fn already_exists(name: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!(
+            "{name} already exists in the destination; \
+             choose another folder, or restart to overwrite"
+        ),
+    )
+}
+
 impl Drop for EntryWriter {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !self.keep {
             drop(self.file.take());
             if self.dir.remove_file(&self.rel).is_ok() {
                 if let Some(journal) = self.journal.upgrade() {
-                    let _ = journal.removed(&self.name);
+                    // `rel` is the working name for a partial file.
+                    let name = self.rel.to_string_lossy().replace('\\', "/");
+                    let _ = journal.removed(&name);
                 }
             }
         }

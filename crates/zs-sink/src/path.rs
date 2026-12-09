@@ -33,6 +33,16 @@ impl RelPath {
         }
     }
 
+    /// The same path with `suffix` appended to the file name. `suffix` must be a fixed
+    /// string of our own (no separators), so the result stays as safe as `self`.
+    pub(crate) fn with_suffix(&self, suffix: &str) -> RelPath {
+        let mut components = self.components.clone();
+        if let Some(last) = components.last_mut() {
+            last.push_str(suffix);
+        }
+        RelPath { components }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.components.is_empty()
     }

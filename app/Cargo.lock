@@ -5669,6 +5669,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
+ "miniz_oxide 0.9.1",
  "tokio",
  "tokio-util",
  "zs-core",

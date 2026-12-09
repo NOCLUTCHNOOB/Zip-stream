@@ -6,7 +6,7 @@
 //!   A matching `removed` line follows if the unfinished file is deleted again. A resumed run
 //!   may overwrite only files that are still ours.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ use zs_core::{Error, Result};
 /// Directory (inside the destination) that holds the journal. Archives may not use this name.
 pub const JOURNAL_DIR: &str = ".zipstream";
 const FILE: &str = "journal.jsonl";
+/// Appended to the name of a file that is written in several sittings.
+pub const PARTIAL_SUFFIX: &str = ".zspart";
 const FLUSH_EVERY: usize = 64;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -40,6 +42,26 @@ pub struct JournalEntry {
     pub name: String,
     pub size: u64,
     pub crc: u32,
+}
+
+/// A saved position inside a file that is still being written (under its `.zspart` name).
+/// The latest one for an entry counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    /// Entry index.
+    pub part: usize,
+    /// The entry's final file name.
+    pub name: String,
+    /// Where the entry's compressed data starts in the archive.
+    pub data_start: u64,
+    /// Compressed bytes decoded so far.
+    pub consumed: u64,
+    /// Output bytes on disk, and their CRC32.
+    pub len: u64,
+    pub crc: u32,
+    /// Deflate only: bits of the last consumed byte that the next block starts with.
+    pub bits: u8,
+    pub bit_buf: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +165,8 @@ impl Journal {
                 created.insert(c.created);
             } else if let Ok(r) = serde_json::from_slice::<Removed>(&line) {
                 created.remove(&r.removed);
+            } else if serde_json::from_slice::<Checkpoint>(&line).is_ok() {
+                // Read by `checkpoints`.
             } else if lines.peek().is_none() {
                 break;
             } else {
@@ -150,6 +174,33 @@ impl Journal {
             }
         }
         Ok(Some((header, entries, created)))
+    }
+
+    /// The positions saved for files that were still unfinished, by entry index.
+    pub fn checkpoints(dir: &Path) -> Result<HashMap<usize, Checkpoint>> {
+        let mut found: HashMap<usize, Checkpoint> = HashMap::new();
+        let file = match File::open(Self::path_in(dir)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+            Err(e) => return Err(e.into()),
+        };
+        for line in BufReader::new(file).split(b'\n') {
+            let line = line?;
+            if let Ok(c) = serde_json::from_slice::<Checkpoint>(&line) {
+                found.insert(c.part, c);
+            } else if let Ok(e) = serde_json::from_slice::<JournalEntry>(&line) {
+                found.remove(&e.i);
+            } else if let Ok(r) = serde_json::from_slice::<Removed>(&line) {
+                found.retain(|_, c| format!("{}{PARTIAL_SUFFIX}", c.name) != r.removed);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Saves a position and forces it to disk (they are far apart).
+    pub fn checkpoint(&self, c: &Checkpoint) -> Result<()> {
+        self.write_line(c)?;
+        self.flush()
     }
 
     /// Opens an existing journal for appending, first cutting off a torn final line.

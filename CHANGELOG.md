@@ -8,8 +8,14 @@
 - **Expired links:** the app pauses, flashes in the taskbar and takes a fresh link for the same
   file. A lost connection is retried instead of ending the run.
 - **Unfinished** runs are listed after a restart, with Resume and New link. A download carries on
-  where it stopped; a zip or tar extraction keeps its finished files, and a file that was only
-  halfway starts again. 7z and RAR start from the beginning.
+  where it stopped; a zip extraction keeps its finished files, and a big file inside it (stored
+  or deflate, 64 MiB or more) continues from its last saved point; a tar extraction keeps its
+  finished files. 7z and RAR start from the beginning.
+- **Big files in a zip** are saved as `name.zspart` and renamed when complete, so an unfinished
+  file never looks finished. Every 64 MiB the position is saved, and what is on disk is checked
+  against it before continuing.
+- **Fix:** a single file larger than 64 GiB inside an archive was refused. The limit is now
+  1 TiB (the same as the total limit).
 - **Fix:** resuming `get` (with a `.zsdl` working file) could replace a file that had appeared
   under the final name. It now stops and keeps the partial download.
 - A resumed zip or download starts its progress bar where it was left.

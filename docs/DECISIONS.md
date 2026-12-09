@@ -181,6 +181,29 @@ with "already exists"; `--restart` gets past it.
   closing could not tell a mirror from another file (and unstamped servers only offer the size).
 - "Replace files" on a new run means start over; on a resumed run it only permits replacing what
   is in the way, never discarding progress.
-- Not done: resuming inside a half-written zip entry after the app was closed (needs decoder
-  checkpoints), 7z/RAR resume, passwords, a queue, a pop-up notification (taskbar flash only).
+- Not done: 7z/RAR resume, passwords, a queue, a pop-up notification (taskbar flash only).
 
+
+## Continuing a big zip entry after a restart (2026-12-09)
+
+- Entries with 64 MiB or more compressed data (`checkpoint_min`), stored or deflate, are
+  written as `<name>.zspart` and renamed when complete. Every 64 MiB of output
+  (`checkpoint_every`) the file is synced and a line `{part,name,data_start,consumed,len,crc,
+  bits,bit_buf}` is appended to `.zipstream/journal.jsonl` (data first, note second).
+- Deflate can only be continued at a block boundary. `miniz_oxide` (the backend flate2 already
+  used here) with its `block-boundary` feature stops there; the state is two small fields, and
+  the 32 KiB window is read back from the partial file. Zstd has no such point: those entries
+  start again.
+- Before continuing, the partial file is re-read up to the saved length and its CRC32 compared
+  with the note (a crash can leave data the disk never stored). A mismatch means that entry
+  starts again. The whole-entry CRC is still checked at the end, and a bad one deletes the
+  partial file and the note's meaning with it.
+- A file already at the final name is never replaced by the rename unless the run may overwrite
+  (same rule as before). Finished data stays under `.zspart` if the name got taken meanwhile.
+- A partial file is kept when a run ends for any reason except bad data (network, stop, disk
+  full); it is deleted on bad data or a limit error.
+- The per-file limit went from 64 GiB to 1 TiB; the total limit, ratio check and free-space
+  check still bound a hostile archive.
+- Seen while testing, not changed: when a source fails for good near the end of a unit, the
+  reader's end-game keeps asking again for the failed blocks, so the error can take long to
+  surface (stop still works at once). Real sources retry a few times first.

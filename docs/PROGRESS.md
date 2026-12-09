@@ -113,6 +113,7 @@ See "Where things stand" at the end of this file.
 - Step 3 done (2026-12-08): the window (`app/`, logic in `crates/zs-app`), Pause/Resume, replacing an expired link, the Unfinished list, installer and CI. Version 0.2.0, not released: the owner creates the `v0.2.0` tag. See DECISIONS "The window, pause and new links".
 - An independent review found four defects in pause/resume (wrong file accepted as a new link, a user's file replaced on resume, mirror and "Replace files" runs not resumable); all fixed with tests in `crates/zs-app/tests/flow.rs`. The fixes themselves had no second independent review.
 - Checked in the real app on Linux (virtual display). Never seen on Windows: the installer job only checks that the window starts and stays up.
+- Step 4 done (2026-12-09): a big zip entry (stored or deflate, 64 MiB+) continues from its last saved point after a restart (`crates/zs-zip/src/continuing.rs`, tests `crates/zs-zip/tests/continuing.rs` and `a_stopped_big_file_inside_a_zip_continues_where_it_was` in the app flow tests); per-file limit raised to 1 TiB. See DECISIONS "Continuing a big zip entry". Not seen on Windows; no independent review of this step yet.
 - App checks: `cd app && cargo fmt && cargo clippy --all-targets -- -D warnings`.
-- Possible next: resume inside a large zip entry after a restart (decoder checkpoints), passwords, queue, RAR in releases, a pop-up notification.
+- Possible next: passwords, queue, RAR in releases, a pop-up notification.
 - Known gaps: no password support, no multi-volume RAR, release builds lack RAR, 7z cannot resume, downloads are named from the URL (no Content-Disposition), no queue.

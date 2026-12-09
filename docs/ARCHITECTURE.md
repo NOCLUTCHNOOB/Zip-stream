@@ -22,7 +22,7 @@ URL -> zs-net  probe (1 KiB head, Range check, ETag/size identity)
 | zs-net | reqwest client, probe, `HttpSource` (validates every response: status, Content-Range, length, ETag, encoding), retries |
 | zs-reader | ordered block reader: window, backpressure, hedging, stealing, AIMD concurrency |
 | zs-sink | the only code that touches the destination: path rules, limits, cap-std writes, journal dir |
-| zs-zip | zip64 central directory, planning, batching, Mode A scheduler, resume journal |
+| zs-zip | zip64 central directory, planning, batching, Mode A scheduler, resume journal, saved positions inside big entries |
 | zs-stream | Mode B consumers (tar, xz, zstd, gzip), 7z, RAR (feature `rar`) |
 | zs-raw | Mode C direct writes |
 | zs-engine | what a link or local file is and how to handle it: `open` / `open_file`, then inspect, extract or download; folders of archives. Shared by every front end |
