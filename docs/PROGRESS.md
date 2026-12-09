@@ -98,7 +98,7 @@ See "Where things stand" at the end of this file.
 - Next step: run the nightly fuzz workflow once (Actions -> nightly -> Run workflow), then tag `v0.1.0`.
 - Nightly fuzz (manual run #3, 2026-12-06): 7 of 8 targets ran 10 minutes with no crash, hang or oversized allocation (find_eocd, parse_central, read_local_header, sanitize_entry_path, sniff, xz_index, zstd_table). `sevenz_plan` failed on its first input because the harness called `spawn_blocking` outside the runtime (harness bug, fixed); it has not yet had a clean 10-minute run. Earlier nightly failures were workflow bugs (rust-toolchain.toml overriding nightly; relative seed path).
 
-### Where things stand (2026-12-08, v0.2.0 on main) — read this and the section below first in a new session
+### Where things stand (2026-12-09, v0.2.1 on main) — read this and the section below first in a new session
 - Released: v0.1.0, v0.1.1 (zip Zstandard), v0.1.2 (Windows setup wizard only, `SHA256SUMS.txt`). v0.1.3 is on `main` and CI is green; the owner still has to create tag `v0.1.3` and the release in the GitHub UI (tag pushes from the agent are refused with HTTP 403).
 - 0.1.3 fixed the progress display: bytes are counted while large zip entries and 7z folders download (before, they counted only on completion, so speed/ETA looked far too low).
 - Open question: real download speed against `tunnel5.dlproxy.uk` links vs FDM (~10 MB/s). Not measured. Plan: `zipstream get "<url>" t.zip --connections 8/16/32`, then `extract --connections 16`, with `-vv`. Scheduling is pull-based (a free connection takes the next unclaimed 4 MiB block; units are in archive order; tail-stealing only when nothing is left to claim). Idea, not built: start the largest entries first.
