@@ -305,7 +305,8 @@ pub async fn extract_zip(
                     .get(c.part)
                     .is_some_and(|e| continuing::plausible(c, e))
             })
-            .map(|c| c.len)
+            // (A kept zstd entry is decoded again from its compressed data.)
+            .map(|c| if c.cache { 0 } else { c.len })
             .sum();
         ensure_space(
             &opts.dest,
@@ -377,9 +378,13 @@ pub async fn extract_zip(
         let window = {
             let root = prepared.root.clone();
             let rel = rel.clone();
-            let (len, crc) = (old.len, old.crc);
+            let (len, crc, consumed, cache) = (old.len, old.crc, old.consumed, old.cache);
             tokio::task::spawn_blocking(move || {
-                root.check_partial(&rel, len, crc, continuing::WINDOW)
+                if cache {
+                    Ok(root.check_cache(&rel, consumed, crc)?.then(Vec::new))
+                } else {
+                    root.check_partial(&rel, len, crc, continuing::WINDOW)
+                }
             })
             .await
             .map_err(join_error)??

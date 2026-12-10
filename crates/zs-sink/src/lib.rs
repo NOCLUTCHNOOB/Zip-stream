@@ -8,8 +8,8 @@ pub mod space;
 pub mod writer;
 
 pub use journal::{
-    check_header, Checkpoint, Journal, JournalEntry, JournalHeader, Loaded, JOURNAL_DIR,
-    PARTIAL_SUFFIX,
+    check_header, Checkpoint, Journal, JournalEntry, JournalHeader, Loaded, CACHE_SUFFIX,
+    JOURNAL_DIR, PARTIAL_SUFFIX,
 };
 pub use limits::LimitTracker;
 pub use path::{check_windows_component, sanitize_entry_path, sanitize_entry_path_with, RelPath};

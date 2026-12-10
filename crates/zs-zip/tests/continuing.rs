@@ -149,13 +149,22 @@ async fn run(zip: &[u8], dest: &Path, cut: u64) -> Run {
 }
 
 fn partial_len(dest: &Path, name: &str) -> u64 {
-    std::fs::metadata(dest.join(format!("{name}.zspart")))
+    kept_len(dest, name, "zspart")
+}
+
+fn kept_len(dest: &Path, name: &str, suffix: &str) -> u64 {
+    std::fs::metadata(dest.join(format!("{name}.{suffix}")))
         .map(|m| m.len())
         .unwrap_or(0)
 }
 
 /// Interrupts at each point of `cuts` (fractions of the archive) in turn, then finishes.
 async fn interrupted(zip: Vec<u8>, want: &[u8], cuts: &[f64]) {
+    interrupted_with(zip, want, cuts, "zspart").await;
+}
+
+/// As `interrupted`; `suffix` is the working file that holds what was kept.
+async fn interrupted_with(zip: Vec<u8>, want: &[u8], cuts: &[f64], suffix: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     let len = zip.len() as u64;
@@ -166,13 +175,17 @@ async fn interrupted(zip: Vec<u8>, want: &[u8], cuts: &[f64]) {
         assert!(!dest.join("big.bin").exists(), "looks finished at {part}");
         // (The file can be shorter than at the last stop: what came after the saved
         // position is cut off when a run continues, and written again.)
-        assert!(partial_len(&dest, "big.bin") > 0, "nothing kept at {part}");
+        assert!(
+            kept_len(&dest, "big.bin", suffix) > 0,
+            "nothing kept at {part}"
+        );
     }
     let last = *cuts.last().unwrap();
     let r = run(&zip, &dest, u64::MAX).await;
     r.result.unwrap();
     assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), want);
     assert!(!dest.join("big.bin.zspart").exists());
+    assert!(!dest.join("big.bin.zscache").exists());
     assert!(!dest.join(".zipstream").exists());
     // Most of what came before the last cut is not fetched again.
     let enough = (len as f64 * last) as u64 - 2 * MIB;
@@ -339,15 +352,117 @@ async fn bad_data_leaves_nothing_behind() {
     assert!(!dest.join("big.bin.zspart").exists());
 }
 
+/// Zstd data that does not shrink much, with some that does.
+fn zstd_data(seed: u64) -> Vec<u8> {
+    let mut data = Vec::new();
+    for i in 0..10u64 {
+        data.extend(compressible(seed + i, MIB as usize));
+        data.extend(pseudo_random(seed + i, MIB as usize));
+    }
+    data
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn zstd_entries_start_again() {
-    let data = pseudo_random(9, 8 * MIB as usize);
+async fn a_zstd_file_continues() {
+    let data = zstd_data(30);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    interrupted_with(zip, &data, &[0.3, 0.6, 0.85], "zscache").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_zstd_file_keeps_only_its_compressed_data() {
+    let data = zstd_data(40);
     let zip = zip_zstd(&[("big.bin", data.clone())]);
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    assert!(kept_len(&dest, "big.bin", "zscache") > MIB);
+    assert!(!dest.join("big.bin.zspart").exists());
+    assert!(!dest.join("big.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zstd_file_is_kept_up_to_the_stop() {
+    // Positions are only saved at stops here, never on the way.
+    let data = zstd_data(50);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let len = zip.len() as u64;
+    let r = run_cfg(&zip, &dest, len * 6 / 10, |c| c.checkpoint_every = 1 << 40).await;
+    assert!(r.result.is_err());
+    let r = run_cfg(&zip, &dest, u64::MAX, |c| c.checkpoint_every = 1 << 40).await;
+    r.result.unwrap();
+    assert!(r.already >= len / 3, "resumed at {} of {len}", r.already);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_kept_zstd_file_starts_again() {
+    let data = zstd_data(60);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    let kept = dest.join("big.bin.zscache");
+    let mut bytes = std::fs::read(&kept).unwrap();
+    bytes[100] ^= 1;
+    std::fs::write(&kept, bytes).unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert_eq!(r.already, 0);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert!(!dest.join("big.bin.zscache").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_drops_the_kept_zstd_data() {
+    let data = zstd_data(70);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    let r = run_with(&zip, &dest, u64::MAX, true).await;
+    r.result.unwrap();
+    assert_eq!(r.already, 0);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert!(!dest.join("big.bin.zscache").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_zstd_data_leaves_nothing_behind() {
+    let data = zstd_data(80);
+    let mut zip = zip_zstd(&[("big.bin", data)]);
+    let at = zip.len() * 3 / 4;
+    for b in &mut zip[at..at + 64] {
+        *b = 0xff;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let r = run(&zip, &dest, u64::MAX).await;
+    assert!(r.result.is_err());
     assert!(!dest.join("big.bin").exists());
     assert!(!dest.join("big.bin.zspart").exists());
-    run(&zip, &dest, u64::MAX).await.result.unwrap();
-    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert!(!dest.join("big.bin.zscache").exists());
+    // And a later run does not trust anything left from this one.
+    let r = run(&zip, &dest, u64::MAX).await;
+    assert!(r.result.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_zstd_file_continues() {
+    let data = zstd_data(90);
+    let zip = zip_zstd(&[
+        ("a/small.txt", compressible(1, 500)),
+        ("a/b/big.bin", data.clone()),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    assert!(run(&zip, &dest, zip.len() as u64 / 2).await.result.is_err());
+    assert!(kept_len(&dest, "a/b/big.bin", "zscache") > 0);
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert!(r.already > MIB);
+    assert_eq!(std::fs::read(dest.join("a/b/big.bin")).unwrap(), data);
+    assert!(!dest.join("a/b/big.bin.zscache").exists());
 }

@@ -21,6 +21,8 @@ pub const JOURNAL_DIR: &str = ".zipstream";
 const FILE: &str = "journal.jsonl";
 /// Appended to the name of a file that is written in several sittings.
 pub const PARTIAL_SUFFIX: &str = ".zspart";
+/// The compressed data of a zstd entry that is being kept so the entry can be continued.
+pub const CACHE_SUFFIX: &str = ".zscache";
 const FLUSH_EVERY: usize = 64;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -65,6 +67,11 @@ pub struct Checkpoint {
     /// Deflate only: bits of the last consumed byte that the next block starts with.
     pub bits: u8,
     pub bit_buf: u8,
+    /// Zstd: what was saved is the entry's compressed data, kept in `<path>.zscache`:
+    /// `consumed` bytes of it, whose CRC32 is `crc`. (The decoded file is made again from
+    /// it, which takes no network.) `len` is how much had been decoded then.
+    #[serde(default)]
+    pub cache: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -194,7 +201,15 @@ impl Journal {
             } else if let Ok(e) = serde_json::from_slice::<JournalEntry>(&line) {
                 found.remove(&e.i);
             } else if let Ok(r) = serde_json::from_slice::<Removed>(&line) {
-                found.retain(|_, c| format!("{}{PARTIAL_SUFFIX}", c.name) != r.removed);
+                found.retain(|_, c| {
+                    let base = if c.path.is_empty() { &c.name } else { &c.path };
+                    let suffix = if c.cache {
+                        CACHE_SUFFIX
+                    } else {
+                        PARTIAL_SUFFIX
+                    };
+                    format!("{base}{suffix}") != r.removed
+                });
             }
         }
         Ok(found)

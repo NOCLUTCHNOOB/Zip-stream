@@ -2,8 +2,11 @@
 //! saved in the journal every so often; a later run checks what is on disk against that
 //! position and fetches only the rest. Stored entries continue anywhere; deflate continues
 //! at a block boundary, where the decoder's whole state is a few bits and the last 32 KiB of
-//! output (which is in the file). Zstd offers no such point, so those start again.
+//! output (which is in the file). Zstd offers no such point, so its compressed data is kept
+//! in a `.zscache` file instead: a later run decodes that again (no network) and fetches only
+//! what came after it.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{self, Read, Take};
 
@@ -13,7 +16,9 @@ use miniz_oxide::inflate::core::inflate_flags::{
 use miniz_oxide::inflate::core::{decompress, BlockBoundaryState, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 use zs_core::{ByteRange, Error, Result};
-use zs_sink::{dos_to_system_time, Checkpoint, EntryWriter, Journal, RelPath, PARTIAL_SUFFIX};
+use zs_sink::{
+    dos_to_system_time, Checkpoint, EntryWriter, Journal, RelPath, CACHE_SUFFIX, PARTIAL_SUFFIX,
+};
 
 use crate::decode::io_to_error;
 use crate::local::read_local_header;
@@ -38,14 +43,17 @@ pub struct Start {
 /// Whether positions are worth saving (and possible) for this entry. `taken` holds the
 /// lower-cased names of the archive's entries: ours must not collide with one.
 pub fn can_continue(e: &ZipEntryPlan, rel: &RelPath, min: u64, taken: &HashSet<String>) -> bool {
-    let partial = format!("{}{PARTIAL_SUFFIX}", rel.to_unix_string()).to_lowercase();
-    matches!(e.method, Method::Stored | Method::Deflate)
+    let name = rel.to_unix_string();
+    let partial = format!("{name}{PARTIAL_SUFFIX}").to_lowercase();
+    let cache = format!("{name}{CACHE_SUFFIX}").to_lowercase();
+    matches!(e.method, Method::Stored | Method::Deflate | Method::Zstd)
         && e.compressed_size >= min
         && rel
             .components()
             .last()
             .is_some_and(|n| n.len() <= LONGEST_NAME)
         && !taken.contains(&partial)
+        && !taken.contains(&cache)
 }
 
 /// Whether a saved position makes sense for this entry (the journal is only a file on disk).
@@ -57,6 +65,7 @@ pub fn plausible(saved: &Checkpoint, e: &ZipEntryPlan) -> bool {
         && saved.consumed < e.compressed_size
         && saved.len <= e.uncompressed_size
         && saved.bits < 8
+        && saved.cache == (e.method == Method::Zstd)
         && (e.method != Method::Stored || saved.consumed == saved.len)
 }
 
@@ -94,6 +103,7 @@ impl Saver<'_> {
             crc,
             bits,
             bit_buf: buf,
+            cache: false,
         })?;
         self.next = len.saturating_add(self.every);
         self.last = len;
@@ -235,6 +245,9 @@ pub fn run<R: Read>(
     ctx: &UnitCtx<'_>,
     journal: &Journal,
 ) -> Result<u64> {
+    if entry.method == Method::Zstd {
+        return run_zstd(stream, entry, rel, start, ctx, journal);
+    }
     let expected = Some(entry.uncompressed_size);
     let (mut writer, data_start, consumed) = match start {
         Some(s) => {
@@ -277,4 +290,208 @@ pub fn run<R: Read>(
     // Never apply a mode that would make the file unreadable for its owner.
     let mode = entry.unix_mode.filter(|m| m & 0o400 != 0);
     writer.finish(Some(entry.crc32), mtime, mode)
+}
+
+/// What the zstd decoder reads: the compressed data kept by an earlier run, then the rest
+/// from the archive. Everything new is kept too, and its position is saved now and then.
+struct Kept<'a, N: Read> {
+    /// Data kept earlier that is still to be read.
+    replay: Option<Take<Box<dyn Read>>>,
+    net: Take<N>,
+    /// Where the data is kept; `None` once keeping it failed (the entry then cannot be
+    /// continued, which is all that is lost).
+    keep: Option<EntryWriter>,
+    journal: &'a Journal,
+    entry: &'a ZipEntryPlan,
+    path: String,
+    data_start: u64,
+    every: u64,
+    next: u64,
+    /// Bytes kept at the last saved position.
+    saved: u64,
+    /// Output bytes written so far.
+    decoded: &'a Cell<u64>,
+    /// The archive's data ended before the entry's did.
+    cut: bool,
+}
+
+impl<N: Read> Kept<'_, N> {
+    fn give_up(&mut self) {
+        if let Some(k) = self.keep.take() {
+            k.discard();
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(keep) = self.keep.as_mut() else {
+            return;
+        };
+        let done = keep
+            .save_position(self.journal.is_durable())
+            .and_then(|(len, crc)| {
+                self.journal.checkpoint(&Checkpoint {
+                    part: self.entry.index,
+                    name: self.entry.name.clone(),
+                    path: self.path.clone(),
+                    data_start: self.data_start,
+                    consumed: len,
+                    len: self.decoded.get(),
+                    crc,
+                    bits: 0,
+                    bit_buf: 0,
+                    cache: true,
+                })?;
+                Ok(len)
+            });
+        match done {
+            Ok(len) => {
+                self.saved = len;
+                self.next = len.saturating_add(self.every);
+            }
+            Err(_) => self.give_up(),
+        }
+    }
+
+    /// When the run stops short: keep everything read so far, not only up to the last save.
+    fn save_last(&mut self) {
+        let more = self.keep.as_ref().is_some_and(|k| k.written() > self.saved);
+        if more && self.net.limit() > 0 {
+            self.save();
+        }
+    }
+}
+
+impl<N: Read> Read for Kept<'_, N> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(r) = self.replay.as_mut() {
+            let n = r.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if r.limit() > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the kept data is shorter than it was",
+                ));
+            }
+            self.replay = None;
+        }
+        let n = self.net.read(buf)?;
+        if n == 0 {
+            self.cut = self.net.limit() > 0;
+            return Ok(0);
+        }
+        if let Some(keep) = self.keep.as_mut() {
+            if keep.write_all(&buf[..n]).is_err() {
+                self.give_up();
+            } else if keep.written() >= self.next && self.net.limit() > 0 {
+                self.save();
+            }
+        }
+        Ok(n)
+    }
+}
+
+enum Failure {
+    Read(io::Error),
+    Write(Error),
+}
+
+/// A zstd entry. Its decoder cannot be saved, so the compressed data is kept in
+/// `<name>.zscache`; a later run decodes that again and fetches only the rest. The decoded
+/// file is made again each time, which costs disk and processor time but no network.
+fn run_zstd<R: Read>(
+    mut stream: R,
+    entry: &ZipEntryPlan,
+    rel: &RelPath,
+    start: Option<&Start>,
+    ctx: &UnitCtx<'_>,
+    journal: &Journal,
+) -> Result<u64> {
+    let mut writer = ctx
+        .root
+        .create_partial(rel, Some(entry.uncompressed_size), ctx.mode)?;
+    let every = ctx.checkpoint_every.max(1);
+    let (data_start, consumed, keep, replay) = match start {
+        Some(s) => {
+            let keep = ctx
+                .root
+                .continue_cache(rel, s.saved.consumed, s.saved.crc)?;
+            let old: Box<dyn Read> = Box::new(ctx.root.open_cache(rel)?);
+            (
+                s.saved.data_start,
+                s.saved.consumed,
+                Some(keep),
+                Some(old.take(s.saved.consumed)),
+            )
+        }
+        None => {
+            let header = read_local_header(&mut stream, entry.name.as_bytes())?;
+            // Failing to keep the data only means this entry cannot be continued.
+            let keep = ctx.root.create_cache(rel, ctx.mode).ok();
+            (entry.span.start + header, 0, keep, None)
+        }
+    };
+    let decoded = Cell::new(0u64);
+    let mut source = Kept {
+        replay,
+        net: (&mut stream).take(entry.compressed_size - consumed),
+        keep,
+        journal,
+        entry,
+        path: rel.to_unix_string(),
+        data_start,
+        every,
+        next: consumed.saturating_add(every),
+        saved: consumed,
+        decoded: &decoded,
+        cut: false,
+    };
+    let outcome = {
+        let mut decoder = zstd::stream::read::Decoder::new(&mut source).map_err(io_to_error)?;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = match decoder.read(&mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) => n,
+                Err(e) => break Err(Failure::Read(e)),
+            };
+            if let Err(e) = writer.write_all(&buf[..n]) {
+                break Err(Failure::Write(e));
+            }
+            decoded.set(writer.written());
+        }
+    };
+    let stopped = outcome.err().map(|f| match f {
+        Failure::Write(e) => from_write(e),
+        Failure::Read(_) if source.cut => Stopped::Interrupted(Error::Corrupt(format!(
+            "{}: the archive data ended early",
+            entry.name
+        ))),
+        Failure::Read(e) => match io_to_error(e) {
+            Error::Corrupt(m) => Stopped::Bad(Error::Corrupt(format!("{}: {m}", entry.name))),
+            other => Stopped::Interrupted(other),
+        },
+    });
+    match stopped {
+        None => {}
+        Some(Stopped::Bad(e)) => {
+            writer.discard();
+            drop(source);
+            ctx.root.remove_cache(rel);
+            return Err(e);
+        }
+        Some(Stopped::Interrupted(e)) => {
+            // The decoded file is made again next time; the compressed data is what is kept.
+            source.save_last();
+            return Err(e);
+        }
+    }
+    drop(source);
+    io::copy(&mut stream, &mut io::sink()).map_err(io_to_error)?;
+    let mtime = dos_to_system_time(entry.dos_time.0, entry.dos_time.1);
+    let mode = entry.unix_mode.filter(|m| m & 0o400 != 0);
+    let done = writer.finish(Some(entry.crc32), mtime, mode);
+    ctx.root.remove_cache(rel);
+    done
 }

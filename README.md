@@ -26,9 +26,11 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
   refused. The comparison samples pieces, it does not re-download everything.
 - **Closed the app?** The run is listed under *Unfinished*. A download continues where it
   stopped. A zip extraction keeps every finished file, and a big file that was only halfway
-  (stored or deflate, 16 MiB or more) continues from its last saved point, at most about 16 MiB
-  back; it is written as `name.zspart` until it is complete. Small files, zstd-compressed files
-  and tar archives start again. 7z and RAR archives start from the beginning.
+  (stored, deflate or zstd; 16 MiB or more) continues from its last saved point, at most about
+  16 MiB back; it is written as `name.zspart` until it is complete. A zstd file keeps its
+  downloaded compressed data in `name.zscache` meanwhile and is decoded again from that, so it
+  needs that much extra disk space until it finishes. Small files and tar archives start
+  again. 7z and RAR archives start from the beginning.
 - The links of unfinished runs are kept in a file only your user can read
   (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).
 

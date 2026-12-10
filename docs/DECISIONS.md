@@ -192,8 +192,7 @@ with "already exists"; `--restart` gets past it.
   bits,bit_buf}` is appended to `.zipstream/journal.jsonl` (data first, note second).
 - Deflate can only be continued at a block boundary. `miniz_oxide` (the backend flate2 already
   used here) with its `block-boundary` feature stops there; the state is two small fields, and
-  the 32 KiB window is read back from the partial file. Zstd has no such point: those entries
-  start again.
+  the 32 KiB window is read back from the partial file. Zstd has no such point; see 0.2.5 below.
 - Saving a position does not fsync (unless the run is `durable`): a stopped or killed app loses
   nothing from the OS cache, and a power cut is caught by the CRC check below. A 64 MiB fsync
   stalled a Windows CI run for minutes, which a restart-safe design should not depend on.
@@ -215,3 +214,27 @@ with "already exists"; `--restart` gets past it.
   half-written file is kept. A user's 200 MB file restarted from its beginning in 0.2.1; the
   cause was not found (not reproducible with stored or deflate entries), so the window now says
   what happened.
+
+## Continuing a zstd zip entry: keep the compressed data (2026-12-10, 0.2.5)
+
+- A user's game zip had a ~200 MB `data.pack` that restarted from zero every time: the journal
+  showed it created and removed at its final name with no `.zspart` and no positions, i.e. it
+  was not eligible (not stored/deflate). Zstd is the likely method; not confirmed from their
+  file (their link cannot be fetched from here).
+- libzstd cannot snapshot a decoder (window, entropy tables and repeat offsets are internal),
+  and writing our own decoder to do it is far too much risk. Instead the entry's *compressed*
+  bytes are written to `<name>.zscache` as they arrive. Every `checkpoint_every` (16 MiB) of
+  them a `Checkpoint` with `cache: true` is journaled (`consumed` = bytes kept, `crc` = their
+  CRC32, `len` = output decoded so far, informational). Also saved when a run is interrupted.
+- Resume: check the cache against its CRC, truncate it to the saved length, decode it again
+  from disk (zstd does >1 GB/s, so a 20 GB resume costs seconds of CPU), then carry on from
+  `data_start + consumed` over the network. The output `.zspart` is **not** kept for zstd
+  (deleted on interruption) and is rewritten from the start each time; simpler and always
+  correct, at the cost of rewriting the decoded part (disk, not network).
+- Cost: up to the entry's compressed size of extra disk while it is in progress, per entry in
+  progress at once; it is not included in the free-space check. If writing the cache fails
+  (disk full, name taken) it is dropped and the entry is just not continuable.
+- The cache is removed after the entry finishes, and on bad data (a bad cache must not be
+  reused). A damaged cache fails its CRC check and that entry starts again.
+- Rejected: keeping the decoded output as well and skipping it on resume (saves rewriting, adds
+  a second state to validate); a size cap on the cache (nothing sensible to do past it).

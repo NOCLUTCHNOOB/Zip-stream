@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.5 (2026-12-10)
+
+- **Zstandard files inside a zip now continue after a restart too.** A big zip file compressed
+  with Zstandard (7-Zip and some other programs make these) used to start again from its
+  beginning, because that decoder cannot be saved. Now its compressed data is kept in
+  `name.zscache` while it downloads (a position is saved every 16 MB), and a later run decodes
+  that again from disk, with no network, and fetches only the rest. The decoded file is made
+  again each time. The cache is deleted when the file is complete, and it needs disk space up
+  to the file's compressed size while the file is in progress.
+- If the cache cannot be written (disk full, name taken), the file is simply not continuable;
+  extraction itself goes on.
+
 ## 0.2.4 (2026-12-10)
 
 - **The long access code from a link is no longer shown** as the title while running, pausing

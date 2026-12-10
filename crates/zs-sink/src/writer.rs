@@ -19,7 +19,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
 use zs_core::{Error, Result};
 
-use crate::journal::{Journal, PARTIAL_SUFFIX};
+use crate::journal::{Journal, CACHE_SUFFIX, PARTIAL_SUFFIX};
 use crate::path::RelPath;
 
 #[derive(Clone, Debug)]
@@ -296,8 +296,24 @@ impl DestRoot {
         crc: u32,
         tail: usize,
     ) -> Result<Option<Vec<u8>>> {
-        let working = rel.with_suffix(PARTIAL_SUFFIX);
-        self.checked_path(&working)?;
+        self.check_working(&rel.with_suffix(PARTIAL_SUFFIX), len, crc, tail)
+    }
+
+    /// Whether `<name>.zscache` still starts with `len` bytes of CRC `crc`.
+    pub fn check_cache(&self, rel: &RelPath, len: u64, crc: u32) -> Result<bool> {
+        Ok(self
+            .check_working(&rel.with_suffix(CACHE_SUFFIX), len, crc, 0)?
+            .is_some())
+    }
+
+    fn check_working(
+        &self,
+        working: &RelPath,
+        len: u64,
+        crc: u32,
+        tail: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        self.checked_path(working)?;
         let rel_path = working.to_path_buf();
         let usable = self
             .dir
@@ -337,7 +353,53 @@ impl DestRoot {
         let path = self.resolve_file(rel)?;
         self.check_target(rel, &path, expected, mode)?;
         let working = rel.with_suffix(PARTIAL_SUFFIX);
-        let working_path = self.checked_path(&working)?;
+        let ours = Some((
+            rel.clone(),
+            mode,
+            self.owned.contains(&rel.to_unix_string()),
+        ));
+        self.reopen(&working, path, ours, expected, len, crc)
+    }
+
+    /// Continues `<name>.zscache` (see [`Self::check_cache`]). Nothing is renamed at the end.
+    pub fn continue_cache(&self, rel: &RelPath, len: u64, crc: u32) -> Result<EntryWriter> {
+        let working = rel.with_suffix(CACHE_SUFFIX);
+        let path = self.resolve_file(&working)?;
+        self.reopen(&working, path, None, None, len, crc)
+    }
+
+    /// Starts `<name>.zscache`, which holds an entry's compressed data while it is decoded.
+    pub fn create_cache(&self, rel: &RelPath, mode: OpenMode) -> Result<EntryWriter> {
+        self.create_file(&rel.with_suffix(CACHE_SUFFIX), None, mode)
+    }
+
+    /// A reader over the start of `<name>.zscache`.
+    pub fn open_cache(&self, rel: &RelPath) -> Result<cap_std::fs::File> {
+        let working = rel.with_suffix(CACHE_SUFFIX);
+        self.checked_path(&working)?;
+        Ok(self.dir.open(working.to_path_buf())?)
+    }
+
+    /// Deletes `<name>.zscache` once the entry is done.
+    pub fn remove_cache(&self, rel: &RelPath) {
+        let working = rel.with_suffix(CACHE_SUFFIX);
+        if self.dir.remove_file(working.to_path_buf()).is_ok() {
+            if let Some(journal) = self.journal.upgrade() {
+                let _ = journal.removed(&working.to_unix_string());
+            }
+        }
+    }
+
+    fn reopen(
+        &self,
+        working: &RelPath,
+        path: PathBuf,
+        final_rel: Option<(RelPath, OpenMode, bool)>,
+        expected: Option<u64>,
+        len: u64,
+        crc: u32,
+    ) -> Result<EntryWriter> {
+        let working_path = self.checked_path(working)?;
         if self.is_protected(&working_path) {
             return Err(Error::UnsafePath(format!(
                 "{} is the archive being extracted",
@@ -351,18 +413,17 @@ impl DestRoot {
         // Whatever came after the saved position is written again.
         file.set_len(len)?;
         file.seek(SeekFrom::Start(len))?;
+        let name = final_rel
+            .as_ref()
+            .map_or_else(|| working.to_unix_string(), |(r, _, _)| r.to_unix_string());
         Ok(EntryWriter {
-            final_rel: Some((
-                rel.clone(),
-                mode,
-                self.owned.contains(&rel.to_unix_string()),
-            )),
+            final_rel,
             keep: true,
             file: Some(file),
             dir: self.dir.clone(),
             rel: rel_path,
             path,
-            name: rel.to_unix_string(),
+            name,
             written: len,
             hasher: crc32fast::Hasher::new_with_initial_len(crc, len),
             expected,

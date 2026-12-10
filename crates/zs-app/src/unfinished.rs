@@ -120,7 +120,9 @@ impl Saved {
 pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
     let text =
         std::fs::read_to_string(dest.join(".zipstream").join("journal.jsonl")).unwrap_or_default();
-    let mut saved: std::collections::HashMap<u64, (String, u64)> = std::collections::HashMap::new();
+    // Entry -> (file on disk, how far it got, the file is a zstd entry's compressed data).
+    let mut saved: std::collections::HashMap<u64, (String, u64, bool)> =
+        std::collections::HashMap::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -134,7 +136,8 @@ pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
                 .get("path")
                 .and_then(|x| x.as_str())
                 .filter(|p| !p.is_empty());
-            saved.insert(part, (path.unwrap_or(name).to_string(), len));
+            let cache = v.get("cache").and_then(|x| x.as_bool()).unwrap_or(false);
+            saved.insert(part, (path.unwrap_or(name).to_string(), len, cache));
         } else if let Some(done) = v.get("i").and_then(|x| x.as_u64()) {
             // The entry was finished after all.
             saved.remove(&done);
@@ -143,7 +146,11 @@ pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
     let shown = |name: &str| name.rsplit('/').next().unwrap_or(name).to_string();
     let best = saved
         .into_values()
-        .filter(|(path, _)| dest.join(format!("{path}.zspart")).is_file())
+        .filter(|(path, _, cache)| {
+            let suffix = if *cache { "zscache" } else { "zspart" };
+            dest.join(format!("{path}.{suffix}")).is_file()
+        })
+        .map(|(path, len, _)| (path, len))
         .max_by_key(|(_, len)| *len);
     if let Some((path, bytes)) = best {
         return Some(crate::explain::Kept {
@@ -199,6 +206,17 @@ mod kept_tests {
         .unwrap();
         let k = kept_inside_file(d.path()).unwrap();
         assert_eq!((k.name.as_str(), k.bytes, k.saved), ("x.bin", 4, true));
+
+        // A zstd file keeps its compressed data instead.
+        std::fs::write(d.path().join("a/b/y.bin.zscache"), vec![0u8; 9]).unwrap();
+        std::fs::write(
+            d.path().join(".zipstream/journal.jsonl"),
+            "{\"part\":4,\"name\":\"y.bin\",\"path\":\"a/b/y.bin\",\"len\":7,\"cache\":true}\n",
+        )
+        .unwrap();
+        let k = kept_inside_file(d.path()).unwrap();
+        assert_eq!((k.name.as_str(), k.bytes, k.saved), ("y.bin", 7, true));
+        std::fs::remove_file(d.path().join("a/b/y.bin.zscache")).unwrap();
 
         // A file that was finished later is no longer kept.
         std::fs::write(
