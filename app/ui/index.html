@@ -58,7 +58,7 @@
         </div>
         <label class="check"><input id="replace" type="checkbox"> Replace files that are already there</label>
         <label for="extra">Extra disk space for continuing big files (GB)</label>
-        <input id="extra" type="number" min="0" step="1" value="2" inputmode="numeric">
+        <input id="extra" type="number" min="0" step="any" value="2" inputmode="decimal">
         <p class="muted" id="extra-help">Most files continue after a restart without any. A big
           Zstandard file in a zip keeps its downloaded data here, if all of it fits. 0 keeps
           nothing, and that file starts again.</p>
