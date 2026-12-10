@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "zs-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "zs-net"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "zs-reader"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "futures",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "zs-sink"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "zs-stream"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "zs-testkit"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "zs-zip"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "bytes",

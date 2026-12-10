@@ -590,6 +590,7 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     // The window can say how much of the big file is saved.
     let said = stopped.kept.clone().expect("the stop says what was kept");
     assert_eq!(said.name, "disk.img");
+    assert!(said.saved);
     assert!(said.bytes >= 16 * 1024 * 1024, "{said:?}");
     // Not there yet, and not pretending to be.
     assert!(!dest.join("disk.img").exists());

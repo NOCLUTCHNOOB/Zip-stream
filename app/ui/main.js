@@ -337,9 +337,11 @@ async function start(next) {
         ? "Starting it again begins from the start for this kind of file."
         : job.action === "download"
           ? "Resume carries on from where it stopped, also after closing ZipStream."
-          : failure.kept
+          : failure.kept && failure.kept.saved
             ? `Finished files are kept. ${failure.kept.name} is saved up to ${bytes(failure.kept.bytes)} and continues from there.`
-            : "Finished files are kept. The file that was in progress starts again (a big file in a zip is saved every 16 MB, and only for stored or deflate files).";
+            : failure.kept
+              ? `Finished files are kept. ${failure.kept.name} was only ${bytes(failure.kept.bytes)} in, and a position is saved every 16 MB, so it starts again. Let it run longer before stopping.`
+              : "Finished files are kept. The file that was in progress starts again (a big file in a zip is saved every 16 MB, and only for stored or deflate files).";
       finished("Stopped", text, [], failure);
     } else {
       const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";

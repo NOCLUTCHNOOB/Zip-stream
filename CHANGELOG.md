@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3 (2026-12-10)
+
+- **The Stopped screen explains a restart.** If the file in progress had no saved position, it
+  says how far the file got and that a position is saved every 16 MB, so "stop a bit later" is
+  the fix, instead of only saying it starts again.
+- Saved positions remember the file's real path on disk, so the report finds files whose names
+  were made safe when extracted.
+
 ## 0.2.2 (2026-12-10)
 
 - **Positions inside a big zip file are saved more often**: every 16 MB for files of 16 MB or

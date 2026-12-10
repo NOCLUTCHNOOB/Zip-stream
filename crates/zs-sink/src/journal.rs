@@ -50,8 +50,11 @@ pub struct JournalEntry {
 pub struct Checkpoint {
     /// Entry index.
     pub part: usize,
-    /// The entry's final file name.
+    /// The entry's name in the archive.
     pub name: String,
+    /// Where the file goes in the destination (differs from `name` when it was made safe).
+    #[serde(default)]
+    pub path: String,
     /// Where the entry's compressed data starts in the archive.
     pub data_start: u64,
     /// Compressed bytes decoded so far.

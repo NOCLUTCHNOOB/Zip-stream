@@ -68,6 +68,7 @@ pub fn rest_of(saved: &Checkpoint, e: &ZipEntryPlan) -> ByteRange {
 struct Saver<'a> {
     journal: &'a Journal,
     entry: &'a ZipEntryPlan,
+    path: String,
     data_start: u64,
     every: u64,
     next: u64,
@@ -86,6 +87,7 @@ impl Saver<'_> {
         self.journal.checkpoint(&Checkpoint {
             part: self.entry.index,
             name: self.entry.name.clone(),
+            path: self.path.clone(),
             data_start: self.data_start,
             consumed,
             len,
@@ -251,6 +253,7 @@ pub fn run<R: Read>(
     let mut saver = Saver {
         journal,
         entry,
+        path: rel.to_unix_string(),
         data_start,
         every: ctx.checkpoint_every.max(1),
         next: done.saturating_add(ctx.checkpoint_every.max(1)),

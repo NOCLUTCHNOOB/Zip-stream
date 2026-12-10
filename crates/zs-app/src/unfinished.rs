@@ -115,10 +115,11 @@ impl Saved {
     }
 }
 
-/// The biggest half-written file of an extraction in `dest` that a later run continues, from
-/// the positions the extractor saved in its journal.
+/// The biggest half-written file of an extraction in `dest`: how far a later run continues it
+/// (from the positions saved in the extractor's journal), or how far it got if nothing is saved.
 pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
-    let text = std::fs::read_to_string(dest.join(".zipstream").join("journal.jsonl")).ok()?;
+    let text =
+        std::fs::read_to_string(dest.join(".zipstream").join("journal.jsonl")).unwrap_or_default();
     let mut saved: std::collections::HashMap<u64, (String, u64)> = std::collections::HashMap::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -129,18 +130,83 @@ pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
             v.get("name").and_then(|x| x.as_str()),
             v.get("len").and_then(|x| x.as_u64()),
         ) {
-            saved.insert(part, (name.to_string(), len));
+            let path = v
+                .get("path")
+                .and_then(|x| x.as_str())
+                .filter(|p| !p.is_empty());
+            saved.insert(part, (path.unwrap_or(name).to_string(), len));
         } else if let Some(done) = v.get("i").and_then(|x| x.as_u64()) {
             // The entry was finished after all.
             saved.remove(&done);
         }
     }
-    saved
+    let shown = |name: &str| name.rsplit('/').next().unwrap_or(name).to_string();
+    let best = saved
         .into_values()
-        .filter(|(name, _)| dest.join(format!("{name}.zspart")).is_file())
-        .max_by_key(|(_, len)| *len)
-        .map(|(name, bytes)| crate::explain::Kept {
-            name: name.rsplit('/').next().unwrap_or(&name).to_string(),
+        .filter(|(path, _)| dest.join(format!("{path}.zspart")).is_file())
+        .max_by_key(|(_, len)| *len);
+    if let Some((path, bytes)) = best {
+        return Some(crate::explain::Kept {
+            name: shown(&path),
             bytes,
-        })
+            saved: true,
+        });
+    }
+    // Nothing saved yet: the biggest partial file, to say how far it got.
+    let mut biggest: Option<(String, u64)> = None;
+    let mut dirs = vec![(dest.to_path_buf(), 0u8)];
+    while let Some((dir, depth)) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if meta.is_dir() && depth < 8 && name != ".zipstream" {
+                dirs.push((path, depth + 1));
+            } else if meta.is_file() && name.ends_with(".zspart") {
+                let size = meta.len();
+                if biggest.as_ref().is_none_or(|(_, b)| size > *b) {
+                    biggest = Some((name.trim_end_matches(".zspart").to_string(), size));
+                }
+            }
+        }
+    }
+    biggest.map(|(name, bytes)| crate::explain::Kept {
+        name,
+        bytes,
+        saved: false,
+    })
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::kept_inside_file;
+
+    #[test]
+    fn says_how_far_a_half_written_file_got() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+        std::fs::write(d.path().join("a/b/x.bin.zspart"), vec![0u8; 5]).unwrap();
+        std::fs::write(d.path().join("a/b/small.zspart"), vec![0u8; 2]).unwrap();
+        let k = kept_inside_file(d.path()).unwrap();
+        assert_eq!((k.name.as_str(), k.bytes, k.saved), ("x.bin", 5, false));
+
+        // With a saved position it reports that, by the name the file has on disk.
+        std::fs::create_dir_all(d.path().join(".zipstream")).unwrap();
+        std::fs::write(
+            d.path().join(".zipstream/journal.jsonl"),
+            "{\"v\":1}\n{\"part\":3,\"name\":\"A:b/x.bin\",\"path\":\"a/b/x.bin\",\"len\":4}\n",
+        )
+        .unwrap();
+        let k = kept_inside_file(d.path()).unwrap();
+        assert_eq!((k.name.as_str(), k.bytes, k.saved), ("x.bin", 4, true));
+
+        // A file that was finished later is no longer kept.
+        std::fs::write(
+            d.path().join(".zipstream/journal.jsonl"),
+            "{\"part\":3,\"name\":\"n\",\"path\":\"a/b/x.bin\",\"len\":4}\n{\"i\":3,\"name\":\"n\",\"size\":1,\"crc\":1}\n",
+        )
+        .unwrap();
+        assert!(kept_inside_file(d.path()).is_some_and(|k| !k.saved));
+        assert!(kept_inside_file(&d.path().join("nothing")).is_none());
+    }
 }

@@ -15,6 +15,8 @@ use zs_testkit::MemSource;
 use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOptions};
 
 const MIB: u64 = 1024 * 1024;
+/// As `cut`: stop after about 60% of the archive has been served, from wherever.
+const BUDGET_MODE: u64 = u64::MAX - 1;
 
 /// Serves a zip until `cut`, then stops the run (as pressing Stop or closing the app would).
 /// It cancels instead of failing: the reader retries a failing block a random number of
@@ -24,6 +26,8 @@ struct Cut {
     cut: u64,
     served: AtomicU64,
     stop: CancellationToken,
+    /// Also stop once this much has been served, wherever it was read from.
+    budget: u64,
 }
 
 #[async_trait::async_trait]
@@ -33,7 +37,8 @@ impl RangeSource for Cut {
     }
     async fn read_range(&self, range: ByteRange) -> Result<bytes::Bytes> {
         // The directory at the end stays readable.
-        if range.end > self.cut && range.end < self.identity().total_len - 4096 {
+        let spent = self.served.load(Ordering::Relaxed) >= self.budget;
+        if spent || range.end > self.cut && range.end < self.identity().total_len - 4096 {
             self.stop.cancel();
             return Err(Error::Cancelled);
         }
@@ -99,6 +104,11 @@ async fn run_all(
         cut,
         served: AtomicU64::new(0),
         stop: stop.clone(),
+        budget: if cut == BUDGET_MODE {
+            zip.len() as u64 * 6 / 10
+        } else {
+            u64::MAX
+        },
     });
     let seen = Arc::new(Seen::default());
     let mut cfg = config();
@@ -175,6 +185,32 @@ async fn a_stored_file_continues() {
     let data = pseudo_random(1, 12 * MIB as usize);
     let zip = zip_stored(&[("big.bin", data.clone())]);
     interrupted(zip, &data, &[0.4, 0.8]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_big_files_in_progress_each_continue() {
+    // Many small files, then three big ones that are written at the same time.
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..30u64 {
+        files.push((format!("dir/small{i:02}.bin"), pseudo_random(i, 20_000)));
+    }
+    files.push(("big/a.bin".into(), pseudo_random(21, 14 * MIB as usize)));
+    files.push(("big/b.bin".into(), compressible(22, 24 * MIB as usize)));
+    files.push(("big/c.bin".into(), pseudo_random(23, 6 * MIB as usize)));
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    let zip = zip_deflate(&refs);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let len = zip.len() as u64;
+    let r = run(&zip, &dest, BUDGET_MODE).await;
+    assert!(r.result.is_err());
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert!(r.already >= len / 3, "resumed at {} of {len}", r.already);
+    for (name, data) in &files {
+        assert_eq!(&std::fs::read(dest.join(name)).unwrap(), data, "{name}");
+    }
+    assert!(!dest.join(".zipstream").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -24,6 +24,8 @@ pub struct Failure {
 pub struct Kept {
     pub name: String,
     pub bytes: u64,
+    /// A position is saved: false means the file is only partly written and starts again.
+    pub saved: bool,
 }
 
 impl Failure {
