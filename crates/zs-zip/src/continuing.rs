@@ -310,11 +310,20 @@ impl CachePool {
     }
 
     fn reserve(&self, n: u64) -> bool {
-        self.used
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
-                u.checked_add(n).filter(|total| *total <= self.limit)
-            })
-            .is_ok()
+        // (A compare-exchange loop: `fetch_update` is being renamed in newer Rust.)
+        let mut used = self.used.load(Ordering::SeqCst);
+        loop {
+            let Some(total) = used.checked_add(n).filter(|t| *t <= self.limit) else {
+                return false;
+            };
+            match self
+                .used
+                .compare_exchange(used, total, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
     }
 
     /// Counts data that is already on disk, whatever the limit now is.
@@ -323,11 +332,18 @@ impl CachePool {
     }
 
     fn release(&self, n: u64) {
-        let _ = self
-            .used
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
-                Some(u.saturating_sub(n))
-            });
+        let mut used = self.used.load(Ordering::SeqCst);
+        loop {
+            match self.used.compare_exchange(
+                used,
+                used.saturating_sub(n),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(now) => used = now,
+            }
+        }
     }
 }
 
