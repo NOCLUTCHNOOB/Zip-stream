@@ -71,6 +71,8 @@ struct Saver<'a> {
     data_start: u64,
     every: u64,
     next: u64,
+    /// Output length at the last saved position.
+    last: u64,
 }
 
 impl Saver<'_> {
@@ -92,6 +94,7 @@ impl Saver<'_> {
             bit_buf: buf,
         })?;
         self.next = len.saturating_add(self.every);
+        self.last = len;
         Ok(())
     }
 }
@@ -123,9 +126,16 @@ fn copy_stored<R: Read>(
 ) -> std::result::Result<(), Stopped> {
     let mut buf = vec![0u8; CHUNK];
     loop {
-        let n = data
-            .read(&mut buf)
-            .map_err(|e| Stopped::Interrupted(io_to_error(e)))?;
+        let n = match data.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                // A stored entry can be continued from any byte: keep exactly what is there.
+                if consumed > saver.last {
+                    let _ = saver.save(writer, consumed, 0, 0);
+                }
+                return Err(Stopped::Interrupted(io_to_error(e)));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -244,6 +254,7 @@ pub fn run<R: Read>(
         data_start,
         every: ctx.checkpoint_every.max(1),
         next: done.saturating_add(ctx.checkpoint_every.max(1)),
+        last: done,
     };
     let mut data = (&mut stream).take(entry.compressed_size - consumed);
     let result = match entry.method {

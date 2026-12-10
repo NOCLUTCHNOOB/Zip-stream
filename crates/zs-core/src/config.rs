@@ -56,8 +56,8 @@ impl Default for Config {
                 .map_or(1, |n| n.get())
                 .min(4),
             adaptive_connections: false,
-            checkpoint_min: 64 * MIB,
-            checkpoint_every: 64 * MIB,
+            checkpoint_min: 16 * MIB,
+            checkpoint_every: 16 * MIB,
         }
     }
 }

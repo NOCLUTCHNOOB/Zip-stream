@@ -587,6 +587,10 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     let stopped = first.task.await.unwrap().unwrap_err();
     dog.at("first run stopped");
     assert!(stopped.stopped && stopped.can_resume, "{stopped:?}");
+    // The window can say how much of the big file is saved.
+    let said = stopped.kept.clone().expect("the stop says what was kept");
+    assert_eq!(said.name, "disk.img");
+    assert!(said.bytes >= 16 * 1024 * 1024, "{said:?}");
     // Not there yet, and not pretending to be.
     assert!(!dest.join("disk.img").exists());
     let kept = std::fs::metadata(dest.join("disk.img.zspart"))
@@ -603,9 +607,9 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     dog.at("second run, waiting for progress");
     until(&second.progress, |s| s.done_bytes > 0).await;
     dog.at("second run, finishing");
-    // From the last saved position (every 64 MiB), not from the end of what was written.
+    // From the saved position, not from the start of the file.
     assert!(
-        second.progress.snapshot().done_bytes >= 64 * 1024 * 1024,
+        second.progress.snapshot().done_bytes >= said.bytes,
         "{:?}",
         second.progress.snapshot()
     );

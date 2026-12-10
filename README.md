@@ -26,7 +26,7 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
   refused. The comparison samples pieces, it does not re-download everything.
 - **Closed the app?** The run is listed under *Unfinished*. A download continues where it
   stopped. A zip extraction keeps every finished file, and a big file that was only halfway
-  (stored or deflate, 64 MiB or more) continues from its last saved point, at most about 64 MiB
+  (stored or deflate, 16 MiB or more) continues from its last saved point, at most about 16 MiB
   back; it is written as `name.zspart` until it is complete. Small files, zstd-compressed files
   and tar archives start again. 7z and RAR archives start from the beginning.
 - The links of unfinished runs are kept in a file only your user can read

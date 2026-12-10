@@ -14,6 +14,16 @@ pub struct Failure {
     pub stopped: bool,
     /// Something was left that running again would continue.
     pub can_resume: bool,
+    /// A big file that was only partly written and will be continued, not started again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+}
+
+/// A half-written file inside an archive, and how much of it is saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Kept {
+    pub name: String,
+    pub bytes: u64,
 }
 
 impl Failure {
@@ -23,6 +33,7 @@ impl Failure {
             detail: String::new(),
             stopped: false,
             can_resume: false,
+            kept: None,
         }
     }
 }
@@ -75,6 +86,7 @@ pub fn explain(e: &Error) -> Failure {
         detail,
         stopped: matches!(e, Error::Cancelled),
         can_resume: false,
+        kept: None,
     }
 }
 

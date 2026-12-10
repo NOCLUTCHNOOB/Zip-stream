@@ -114,3 +114,33 @@ impl Saved {
         }
     }
 }
+
+/// The biggest half-written file of an extraction in `dest` that a later run continues, from
+/// the positions the extractor saved in its journal.
+pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
+    let text = std::fs::read_to_string(dest.join(".zipstream").join("journal.jsonl")).ok()?;
+    let mut saved: std::collections::HashMap<u64, (String, u64)> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let (Some(part), Some(name), Some(len)) = (
+            v.get("part").and_then(|x| x.as_u64()),
+            v.get("name").and_then(|x| x.as_str()),
+            v.get("len").and_then(|x| x.as_u64()),
+        ) {
+            saved.insert(part, (name.to_string(), len));
+        } else if let Some(done) = v.get("i").and_then(|x| x.as_u64()) {
+            // The entry was finished after all.
+            saved.remove(&done);
+        }
+    }
+    saved
+        .into_values()
+        .filter(|(name, _)| dest.join(format!("{name}.zspart")).is_file())
+        .max_by_key(|(_, len)| *len)
+        .map(|(name, bytes)| crate::explain::Kept {
+            name: name.rsplit('/').next().unwrap_or(&name).to_string(),
+            bytes,
+        })
+}

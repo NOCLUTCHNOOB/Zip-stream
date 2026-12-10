@@ -79,6 +79,20 @@ struct Run {
 }
 
 async fn run_with(zip: &[u8], dest: &Path, cut: u64, restart: bool) -> Run {
+    run_all(zip, dest, cut, restart, |_| {}).await
+}
+
+async fn run_cfg(zip: &[u8], dest: &Path, cut: u64, tweak: impl FnOnce(&mut Config)) -> Run {
+    run_all(zip, dest, cut, false, tweak).await
+}
+
+async fn run_all(
+    zip: &[u8],
+    dest: &Path,
+    cut: u64,
+    restart: bool,
+    tweak: impl FnOnce(&mut Config),
+) -> Run {
     let stop = CancellationToken::new();
     let src = Arc::new(Cut {
         inner: MemSource::new(zip.to_vec()).with_etag("\"one\""),
@@ -87,7 +101,8 @@ async fn run_with(zip: &[u8], dest: &Path, cut: u64, restart: bool) -> Run {
         stop: stop.clone(),
     });
     let seen = Arc::new(Seen::default());
-    let cfg = config();
+    let mut cfg = config();
+    tweak(&mut cfg);
     let result = match plan_zip(&*src, &cfg).await {
         Ok(plan) => {
             extract_zip(
@@ -160,6 +175,22 @@ async fn a_stored_file_continues() {
     let data = pseudo_random(1, 12 * MIB as usize);
     let zip = zip_stored(&[("big.bin", data.clone())]);
     interrupted(zip, &data, &[0.4, 0.8]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_stored_file_is_kept_up_to_the_stop() {
+    // Positions are only saved at stops here, never on the way.
+    let data = pseudo_random(11, 12 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let len = zip.len() as u64;
+    let r = run_cfg(&zip, &dest, len * 6 / 10, |c| c.checkpoint_every = 1 << 40).await;
+    assert!(r.result.is_err());
+    let r = run_cfg(&zip, &dest, u64::MAX, |c| c.checkpoint_every = 1 << 40).await;
+    r.result.unwrap();
+    assert!(r.already >= len / 3, "resumed at {} of {len}", r.already);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
 }
 
 #[tokio::test(flavor = "multi_thread")]

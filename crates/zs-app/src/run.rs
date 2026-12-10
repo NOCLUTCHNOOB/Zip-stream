@@ -209,6 +209,9 @@ pub async fn run_tracked(
             }
             if now.resumable() {
                 failure.can_resume = true;
+                if failure.stopped && now.action == Action::Extract {
+                    failure.kept = crate::unfinished::kept_inside_file(Path::new(&now.dest));
+                }
             } else {
                 saved.remove(&now);
             }

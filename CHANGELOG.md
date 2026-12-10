@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2 (2026-12-10)
+
+- **Positions inside a big zip file are saved more often**: every 16 MB for files of 16 MB or
+  more (was 64 MB). A stored (uncompressed) file is kept up to the exact point where you
+  pressed Stop.
+- **The Stopped screen says what was kept**, for example "disk.img is saved up to 120 MB and
+  continues from there", or that the file in progress will start again.
+- Saving a position no longer forces the file to disk each time; the CRC check before
+  continuing still protects against a power cut. This also fixed a stall on slow disks.
+
 ## 0.2.1 (2026-12-09)
 
 - **A big file inside a zip continues after a restart.** Stored or deflate files of 64 MiB or

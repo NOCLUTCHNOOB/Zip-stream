@@ -186,8 +186,8 @@ with "already exists"; `--restart` gets past it.
 
 ## Continuing a big zip entry after a restart (2026-12-09)
 
-- Entries with 64 MiB or more compressed data (`checkpoint_min`), stored or deflate, are
-  written as `<name>.zspart` and renamed when complete. Every 64 MiB of output
+- Entries with 16 MiB or more compressed data (`checkpoint_min`; first 64 MiB, lowered in 0.2.2), stored or deflate, are
+  written as `<name>.zspart` and renamed when complete. Every 16 MiB of output
   (`checkpoint_every`) the file is synced and a line `{part,name,data_start,consumed,len,crc,
   bits,bit_buf}` is appended to `.zipstream/journal.jsonl` (data first, note second).
 - Deflate can only be continued at a block boundary. `miniz_oxide` (the backend flate2 already
@@ -210,3 +210,8 @@ with "already exists"; `--restart` gets past it.
 - Seen while testing, not changed: when a source fails for good near the end of a unit, the
   reader's end-game keeps asking again for the failed blocks, so the error can take long to
   surface (stop still works at once). Real sources retry a few times first.
+- 0.2.2: a stored entry also saves its position at the moment a run is interrupted (any byte
+  works there), and the app reads the journal after a stop to tell the user how much of the
+  half-written file is kept. A user's 200 MB file restarted from its beginning in 0.2.1; the
+  cause was not found (not reproducible with stored or deflate entries), so the window now says
+  what happened.
