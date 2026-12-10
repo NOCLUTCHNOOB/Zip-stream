@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 (2026-12-10)
+
+- **The long access code from a link is no longer shown** as the title while running, pausing
+  or waiting. A link that ends in a real file name still shows it; one that ends in a token or a
+  generic word such as "download" shows just "Extracting", "Downloading", "Paused" and so on.
+
 ## 0.2.3 (2026-12-10)
 
 - **The Stopped screen explains a restart.** If the file in progress had no saved position, it

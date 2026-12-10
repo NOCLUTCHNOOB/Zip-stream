@@ -257,10 +257,10 @@ let stopping = false;
 // Pause, an expired link and a lost connection.
 function showState(p) {
   state = p.state;
-  const name = baseName(job.input.split(/[?#]/)[0]) || job.input;
+  const name = shownName(job.input);
   const verb = job.action === "download" ? "Downloading" : "Extracting";
-  const title = { paused: "Paused:", expired: "Link expired:", offline: "Connection lost:" }[state];
-  $("running-title").textContent = `${title || verb} ${isLink(job.input) ? decode(name) : name}`;
+  const title = { paused: "Paused", expired: "Link expired", offline: "Connection lost" }[state];
+  $("running-title").textContent = name ? `${title || verb}: ${name}` : title || verb;
   const waiting = {
     paused: "Resume carries on from this exact point. Keep ZipStream open until then.",
     expired: "Get a fresh link for the same file and paste it here. Nothing is lost.",
@@ -273,6 +273,18 @@ function showState(p) {
   $("link-panel").hidden = !wantsLink;
   $("pause").hidden = !p.can_pause || state === "expired" || stopping;
   $("pause").textContent = state === "running" ? "Pause" : state === "offline" ? "Try now" : "Resume";
+}
+
+// What to call the thing being worked on. A link often ends in an access token or an id, not
+// a name: that is long, has no spaces and is meaningless to read, so it is left out.
+function shownName(input) {
+  const raw = baseName(input.split(/[?#]/)[0]) || "";
+  if (!isLink(input)) return raw || input;
+  const name = decode(raw);
+  const looksLikeToken = name.length > 40 && !/\s/.test(name)
+    && !/\.(zip|rar|7z|tar|gz|tgz|xz|zst|bz2|iso|exe|msi|dmg|mp4|mkv|pdf)$/i.test(name);
+  const generic = /^(download|file|get|dl|index\.html?)$/i.test(name);
+  return looksLikeToken || generic ? "" : name;
 }
 
 function decode(name) {
