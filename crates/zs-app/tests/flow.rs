@@ -559,10 +559,29 @@ fn a_stopped_big_file_inside_a_zip_continues_where_it_was() {
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(big_file_continues(&dog, dir.path()));
+    // Even a failing test must not wait for the runtime's threads to finish: they may be
+    // stuck, and the test would then hang instead of reporting what failed.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.block_on(big_file_continues(&dog, dir.path()));
+    }));
     dog.at("the test is done, waiting for the runtime to shut down");
-    // A stuck blocking thread must not be able to hold the test up for ever.
     rt.shutdown_timeout(std::time::Duration::from_secs(30));
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Waits until the half-written file in `dest` is `at_least` bytes: what was written, not
+/// what was fetched (a slow machine can fetch far ahead of what is decoded).
+async fn written(dest: &std::path::Path, name: &str, at_least: u64) {
+    for _ in 0..3000 {
+        let len = std::fs::metadata(dest.join(name)).map_or(0, |m| m.len());
+        if len >= at_least {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    panic!("{name} never reached {at_least} bytes");
 }
 
 async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
@@ -581,7 +600,7 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
         job(&server.url("/a.zip"), Action::Extract, &dest_text),
         &saved,
     );
-    until(&first.progress, |s| s.done_bytes > 100_000_000).await;
+    written(&dest, "disk.img.zspart", 40 * 1024 * 1024).await;
     dog.at("first run, stopping");
     first.cancel.cancel();
     let stopped = first.task.await.unwrap().unwrap_err();
@@ -597,7 +616,7 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     let kept = std::fs::metadata(dest.join("disk.img.zspart"))
         .unwrap()
         .len();
-    assert!(kept >= 64 * 1024 * 1024, "kept {kept}");
+    assert!(kept >= 40 * 1024 * 1024, "kept {kept}");
 
     // As after restarting the app: the bar starts where the file was left.
     let saved = Saved::new(d.join("list.json"));
