@@ -73,6 +73,9 @@ pub struct Settings {
     pub decode_threads: Option<usize>,
     /// Ignore proxy environment variables.
     pub no_proxy: bool,
+    /// Disk space beyond the extracted files that may be used to keep data for continuing
+    /// zstd entries of a zip after a restart. Zero: they start again.
+    pub extra_space: u64,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             window_bytes: cfg.window_bytes,
             decode_threads: None,
             no_proxy: false,
+            extra_space: cfg.extra_space,
         }
     }
 }
@@ -99,6 +103,7 @@ impl Settings {
             connections: self.connections.fixed_or(AUTO_CONNECTIONS),
             block_size: self.block_size,
             window_bytes: self.window_bytes,
+            extra_space: self.extra_space,
             ..Config::default()
         };
         if let Some(t) = self.decode_threads {

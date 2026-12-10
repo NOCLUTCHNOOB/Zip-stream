@@ -466,3 +466,59 @@ async fn a_nested_zstd_file_continues() {
     assert_eq!(std::fs::read(dest.join("a/b/big.bin")).unwrap(), data);
     assert!(!dest.join("a/b/big.bin.zscache").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zstd_data_that_does_not_fit_the_extra_space_starts_again() {
+    let data = zstd_data(100);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let half = zip.len() as u64 / 2;
+    // The whole compressed entry (about 10 MiB) has to fit.
+    let r = run_cfg(&zip, &dest, half, |c| c.extra_space = 2 * MIB).await;
+    assert!(r.result.is_err());
+    assert!(
+        !dest.join("big.bin.zscache").exists(),
+        "kept more than allowed"
+    );
+    assert!(!dest.join("big.bin.zspart").exists());
+    let r = run_cfg(&zip, &dest, u64::MAX, |c| c.extra_space = 2 * MIB).await;
+    r.result.unwrap();
+    assert_eq!(r.already, 0);
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    // No extra space at all behaves the same.
+    let dest = tmp.path().join("none");
+    let r = run_cfg(&zip, &dest, half, |c| c.extra_space = 0).await;
+    assert!(r.result.is_err());
+    assert!(!dest.join("big.bin.zscache").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_extra_space_is_shared_by_the_entries_in_progress() {
+    let (a, b) = (zstd_data(110), zstd_data(120));
+    let zip = zip_zstd(&[("a.bin", a.clone()), ("b.bin", b.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    // Room for one of them (each is about 10 MiB compressed), not both.
+    let limit = 12 * MIB;
+    let r = run_cfg(&zip, &dest, BUDGET_MODE, |c| c.extra_space = limit).await;
+    assert!(r.result.is_err());
+    let kept: u64 = ["a.bin", "b.bin"]
+        .iter()
+        .map(|n| kept_len(&dest, n, "zscache"))
+        .sum();
+    assert!(kept > 0, "nothing was kept");
+    assert!(kept <= limit, "kept {kept} bytes, limit {limit}");
+    let r = run_cfg(&zip, &dest, u64::MAX, |c| c.extra_space = limit).await;
+    r.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dest.join("b.bin")).unwrap(), b);
+    for n in [
+        "a.bin.zscache",
+        "b.bin.zscache",
+        "a.bin.zspart",
+        "b.bin.zspart",
+    ] {
+        assert!(!dest.join(n).exists(), "{n} left behind");
+    }
+}

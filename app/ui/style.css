@@ -76,7 +76,7 @@ p { margin: 0 0 12px; max-width: 62ch; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; min-width: 0; }
 
-input[type="text"], button {
+input[type="text"], input[type="number"], button {
   font: inherit;
   color: inherit;
   border: 1px solid var(--line);
@@ -85,7 +85,9 @@ input[type="text"], button {
   padding: 7px 12px;
 }
 
-input[type="text"] { background: var(--bg); }
+input[type="text"], input[type="number"] { background: var(--bg); }
+#extra { width: 6em; margin: 0 0 8px; }
+#extra-help { font-size: 0.9em; margin-bottom: 18px; }
 #dest { background: var(--surface); }
 
 button { cursor: pointer; white-space: nowrap; }

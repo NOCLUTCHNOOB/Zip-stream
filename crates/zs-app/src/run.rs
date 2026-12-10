@@ -28,6 +28,10 @@ pub struct Job {
     /// Carry on with an unfinished run: never throw its progress away.
     #[serde(default)]
     pub resume: bool,
+    /// Extra disk space (bytes) that may keep data for continuing big zstd files in a zip.
+    /// `None`: the default.
+    #[serde(default)]
+    pub extra_space: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -103,7 +107,11 @@ async fn run_from(
     // are in the way be replaced.
     let start_over = job.replace && !job.resume;
     let before = before.filter(|_| !start_over);
-    let settings = Settings::default();
+    let defaults = Settings::default();
+    let settings = Settings {
+        extra_space: job.extra_space.unwrap_or(defaults.extra_space),
+        ..defaults
+    };
     let dest = dest_path(&job.dest)?;
     let input = parse_input(tidy_input(&job.input)).map_err(|e| explain(&e))?;
     let sink: Arc<dyn ProgressSink> = progress.clone();

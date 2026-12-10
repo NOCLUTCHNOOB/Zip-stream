@@ -17,6 +17,18 @@ function show(view) {
   for (const v of views) $(v).hidden = v !== view;
 }
 
+// The extra disk space setting, in GB; remembered between runs.
+function extraBytes() {
+  let gb = Number.parseFloat($("extra").value);
+  if (!Number.isFinite(gb) || gb < 0) gb = 2;
+  try { localStorage.setItem("extraGb", String(gb)); } catch { /* optional */ }
+  return Math.round(gb * 1024 * 1024 * 1024);
+}
+try {
+  const saved = Number.parseFloat(localStorage.getItem("extraGb"));
+  if (Number.isFinite(saved) && saved >= 0) $("extra").value = String(saved);
+} catch { /* optional */ }
+
 const baseName = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const isLink = (text) => /^https?:\/\//i.test(text);
 
@@ -338,7 +350,7 @@ async function start(next) {
   if (!zip.frame) zip.frame = requestAnimationFrame(animate);
   $("stop").focus();
   try {
-    const done = await invoke("start", { job });
+    const done = await invoke("start", { job: { ...job, extra_space: extraBytes() } });
     lock(false);
     finished(done.headline, done.folder, done.notes, null);
   } catch (failure) {
@@ -353,7 +365,7 @@ async function start(next) {
             ? `Finished files are kept. ${failure.kept.name} is saved up to ${bytes(failure.kept.bytes)} and continues from there.`
             : failure.kept
               ? `Finished files are kept. ${failure.kept.name} was only ${bytes(failure.kept.bytes)} in, and a position is saved every 16 MB, so it starts again. Let it run longer before stopping.`
-              : "Finished files are kept. The file that was in progress starts again (a position is saved every 16 MB, for big files inside a zip).";
+              : "Finished files are kept. The file that was in progress starts again. (A big file inside a zip continues from a position saved every 16 MB; a Zstandard one also needs all its downloaded data to fit in the extra disk space setting.)";
       finished("Stopped", text, [], failure);
     } else {
       const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";

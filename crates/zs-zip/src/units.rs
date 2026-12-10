@@ -159,6 +159,8 @@ pub struct UnitCtx<'a> {
     pub(crate) continuable: &'a HashSet<usize>,
     pub(crate) starts: &'a HashMap<usize, Start>,
     pub(crate) checkpoint_every: u64,
+    /// Disk space for the compressed data kept for zstd entries.
+    pub(crate) cache: &'a continuing::CachePool,
     /// Test hook: `(finished counter, limit)`. Once `limit` entries finished, stop with
     /// `Cancelled`. Always `None` unless the `test-hooks` feature is on.
     pub abort_after: Option<(&'a AtomicU64, u64)>,

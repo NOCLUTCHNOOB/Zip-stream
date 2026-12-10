@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{self, Read, Take};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use miniz_oxide::inflate::core::inflate_flags::{
     TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY,
@@ -292,6 +293,44 @@ pub fn run<R: Read>(
     writer.finish(Some(entry.crc32), mtime, mode)
 }
 
+/// How much disk space may hold kept zstd data, over all the entries in progress. An entry
+/// reserves its whole compressed size before it starts keeping data; if that does not fit it
+/// keeps nothing (it cannot be continued), so the limit is never passed.
+pub struct CachePool {
+    limit: u64,
+    used: AtomicU64,
+}
+
+impl CachePool {
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: AtomicU64::new(0),
+        }
+    }
+
+    fn reserve(&self, n: u64) -> bool {
+        self.used
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
+                u.checked_add(n).filter(|total| *total <= self.limit)
+            })
+            .is_ok()
+    }
+
+    /// Counts data that is already on disk, whatever the limit now is.
+    fn take(&self, n: u64) {
+        self.used.fetch_add(n, Ordering::SeqCst);
+    }
+
+    fn release(&self, n: u64) {
+        let _ = self
+            .used
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
+                Some(u.saturating_sub(n))
+            });
+    }
+}
+
 /// What the zstd decoder reads: the compressed data kept by an earlier run, then the rest
 /// from the archive. Everything new is kept too, and its position is saved now and then.
 struct Kept<'a, N: Read> {
@@ -313,6 +352,15 @@ struct Kept<'a, N: Read> {
     decoded: &'a Cell<u64>,
     /// The archive's data ended before the entry's did.
     cut: bool,
+    pool: &'a CachePool,
+    /// What this entry has reserved in `pool`.
+    held: u64,
+}
+
+impl<N: Read> Drop for Kept<'_, N> {
+    fn drop(&mut self) {
+        self.pool.release(self.held);
+    }
 }
 
 impl<N: Read> Kept<'_, N> {
@@ -320,6 +368,8 @@ impl<N: Read> Kept<'_, N> {
         if let Some(k) = self.keep.take() {
             k.discard();
         }
+        self.pool.release(self.held);
+        self.held = 0;
     }
 
     fn save(&mut self) {
@@ -412,12 +462,16 @@ fn run_zstd<R: Read>(
         .root
         .create_partial(rel, Some(entry.uncompressed_size), ctx.mode)?;
     let every = ctx.checkpoint_every.max(1);
+    let mut held = 0;
     let (data_start, consumed, keep, replay) = match start {
         Some(s) => {
             let keep = ctx
                 .root
                 .continue_cache(rel, s.saved.consumed, s.saved.crc)?;
             let old: Box<dyn Read> = Box::new(ctx.root.open_cache(rel)?);
+            // It is on disk already, so it counts whatever the limit is now.
+            held = entry.compressed_size;
+            ctx.cache.take(held);
             (
                 s.saved.data_start,
                 s.saved.consumed,
@@ -427,8 +481,19 @@ fn run_zstd<R: Read>(
         }
         None => {
             let header = read_local_header(&mut stream, entry.name.as_bytes())?;
-            // Failing to keep the data only means this entry cannot be continued.
-            let keep = ctx.root.create_cache(rel, ctx.mode).ok();
+            // Without room for the whole compressed entry, or if keeping it fails, this
+            // entry just cannot be continued.
+            let keep = if ctx.cache.reserve(entry.compressed_size) {
+                held = entry.compressed_size;
+                let made = ctx.root.create_cache(rel, ctx.mode).ok();
+                if made.is_none() {
+                    ctx.cache.release(held);
+                    held = 0;
+                }
+                made
+            } else {
+                None
+            };
             (entry.span.start + header, 0, keep, None)
         }
     };
@@ -446,6 +511,8 @@ fn run_zstd<R: Read>(
         saved: consumed,
         decoded: &decoded,
         cut: false,
+        pool: ctx.cache,
+        held,
     };
     let outcome = {
         let mut decoder = zstd::stream::read::Decoder::new(&mut source).map_err(io_to_error)?;

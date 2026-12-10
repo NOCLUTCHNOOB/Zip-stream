@@ -308,9 +308,26 @@ pub async fn extract_zip(
             // (A kept zstd entry is decoded again from its compressed data.)
             .map(|c| if c.cache { 0 } else { c.len })
             .sum();
+        // Zstd entries that will keep their compressed data need room for it as well.
+        let extra = if opts.journal.is_some() {
+            let limit = opts.cfg.extra_space;
+            remaining
+                .iter()
+                .map(|&i| &plan.entries[i])
+                .filter(|e| {
+                    e.method == crate::plan::Method::Zstd
+                        && e.compressed_size >= opts.cfg.checkpoint_min
+                        && e.compressed_size <= limit
+                })
+                .map(|e| e.compressed_size)
+                .sum::<u64>()
+                .min(limit)
+        } else {
+            0
+        };
         ensure_space(
             &opts.dest,
-            bytes_remaining.saturating_sub(kept),
+            bytes_remaining.saturating_sub(kept).saturating_add(extra),
             fake_free_space(),
         )?;
     }
@@ -413,6 +430,7 @@ pub async fn extract_zip(
     let continuable = Arc::new(continuable);
     let starts = Arc::new(starts);
     let every = opts.cfg.checkpoint_every;
+    let cache = Arc::new(continuing::CachePool::new(opts.cfg.extra_space));
     let mem = memory_plan(&opts.cfg, units.len());
     let abort = abort_limit().map(|n| (Arc::new(AtomicU64::new(0)), n));
     let mut first_err: Option<Error> = None;
@@ -466,6 +484,7 @@ pub async fn extract_zip(
         let abort = abort.clone();
         let continuable = continuable.clone();
         let starts = starts.clone();
+        let cache = cache.clone();
         set.spawn(async move {
             let fetched = unit.range.len();
             let counted = Arc::new(AtomicU64::new(0));
@@ -479,6 +498,7 @@ pub async fn extract_zip(
                     continuable: &continuable,
                     starts: &starts,
                     checkpoint_every: every,
+                    cache: &cache,
                     abort_after: abort.as_ref().map(|(c, n)| (c.as_ref(), *n)),
                 };
                 // Bytes are reported as they are read, not when the whole unit ends.

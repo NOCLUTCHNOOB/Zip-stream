@@ -23,6 +23,7 @@ fn job(input: &str, action: Action, dest: &str) -> Job {
         dest: dest.into(),
         replace: false,
         resume: false,
+        extra_space: None,
     }
 }
 

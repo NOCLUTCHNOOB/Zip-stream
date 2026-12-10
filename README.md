@@ -28,9 +28,10 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
   stopped. A zip extraction keeps every finished file, and a big file that was only halfway
   (stored, deflate or zstd; 16 MiB or more) continues from its last saved point, at most about
   16 MiB back; it is written as `name.zspart` until it is complete. A zstd file keeps its
-  downloaded compressed data in `name.zscache` meanwhile and is decoded again from that, so it
-  needs that much extra disk space until it finishes. Small files and tar archives start
-  again. 7z and RAR archives start from the beginning.
+  downloaded compressed data in `name.zscache` meanwhile and is decoded again from that; this
+  is limited by the "extra disk space" setting (default 2 GB, `--extra-space` on the command
+  line): a zstd file whose compressed data does not fit starts again. Small files and tar
+  archives start again. 7z and RAR archives start from the beginning.
 - The links of unfinished runs are kept in a file only your user can read
   (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).
 

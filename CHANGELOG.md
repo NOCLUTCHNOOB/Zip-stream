@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.6 (2026-12-10)
+
+- **Extra disk space is now limited.** 0.2.5 kept a Zstandard file's whole compressed data on
+  disk (up to its full size) so it could continue after a restart. That is now capped by a new
+  setting, "Extra disk space for continuing big files", default 2 GB (CLI: `--extra-space`, `0`
+  keeps nothing). A Zstandard file keeps its data only if *all* of its compressed data fits in
+  what is left of that space; otherwise it is not kept and starts again if stopped. The extra
+  space is never passed, and the free-space check at the start counts it.
+- Stored and deflate files, which are the common case, never need extra space.
+
 ## 0.2.5 (2026-12-10)
 
 - **Zstandard files inside a zip now continue after a restart too.** A big zip file compressed

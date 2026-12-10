@@ -33,6 +33,10 @@ pub struct Config {
     pub checkpoint_min: u64,
     /// How much output between two saved positions of such an entry.
     pub checkpoint_every: u64,
+    /// Disk space, beyond the extracted files themselves, that may hold data kept so that a
+    /// zstd entry can continue after a restart (the whole compressed entry has to fit).
+    /// Zero keeps nothing: such entries start again.
+    pub extra_space: u64,
 }
 
 impl Default for Config {
@@ -58,6 +62,7 @@ impl Default for Config {
             adaptive_connections: false,
             checkpoint_min: 16 * MIB,
             checkpoint_every: 16 * MIB,
+            extra_space: 2 * GIB,
         }
     }
 }

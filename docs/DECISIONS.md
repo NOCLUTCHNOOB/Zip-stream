@@ -238,3 +238,24 @@ with "already exists"; `--restart` gets past it.
   reused). A damaged cache fails its CRC check and that entry starts again.
 - Rejected: keeping the decoded output as well and skipping it on resume (saves rewriting, adds
   a second state to validate); a size cap on the cache (nothing sensible to do past it).
+
+### Amendment, 0.2.6: the kept data is capped (2026-12-10)
+
+- The owner's aim is extracting with little extra disk (like HashZip's "extra space" setting:
+  about 2 GB beyond the files themselves). 0.2.5 kept up to the whole compressed entry, which
+  for a 300 GB file is hundreds of GB. Wrong for this project.
+- `Config::extra_space` (default 2 GiB; `Settings::extra_space`; CLI `--extra-space`; app field
+  "Extra disk space for continuing big files (GB)", remembered in localStorage and sent with
+  every run). A shared `CachePool` in `continuing.rs`: an entry reserves its **whole compressed
+  size** before keeping anything, and keeps nothing if that does not fit. Not a rolling or
+  partial cache: with a single zstd frame the decoder state cannot be rebuilt from part of the
+  stream, so a partial cache would not let a run continue anywhere useful.
+- Consequence, stated plainly: a zstd entry whose compressed size is over the limit cannot be
+  continued after a restart (it starts again). Stored and deflate need no extra space.
+- A cache that is already on disk when a run resumes counts against the pool whatever the
+  limit is now. The early free-space check adds `min(limit, sum of the zstd entries that fit)`.
+- Not done, would remove the limit: a zstd decoder whose state at a block boundary can be
+  saved (repeat offsets, last Huffman and FSE tables; the window is already in the output
+  file). That means vendoring and patching a pure-Rust decoder such as `ruzstd` (slower than
+  libzstd, bigger risk). Also possible: if an entry holds several frames, restart at the last
+  completed frame with no cache; not checked on the user's file.

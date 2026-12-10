@@ -47,6 +47,10 @@ pub struct ExtractArgs {
     /// Threads for block-parallel xz / seekable zstd decoding (default: CPUs, at most 4).
     #[arg(long)]
     pub decode_threads: Option<usize>,
+    /// Disk space beyond the extracted files that may keep data so a big zstd file in a zip
+    /// can continue after a restart (0 = none: it starts again).
+    #[arg(long, default_value = "2GiB", value_parser = parse_size)]
+    pub extra_space: u64,
     /// Start over: extract everything again, overwriting existing files with the same names.
     #[arg(long)]
     pub restart: bool,
