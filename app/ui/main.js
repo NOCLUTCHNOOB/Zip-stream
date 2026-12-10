@@ -17,16 +17,30 @@ function show(view) {
   for (const v of views) $(v).hidden = v !== view;
 }
 
-// The extra disk space setting, in GB; remembered between runs.
-function extraBytes() {
-  let gb = Number.parseFloat($("extra").value);
-  if (!Number.isFinite(gb) || gb < 0) gb = 2;
-  try { localStorage.setItem("extraGb", String(gb)); } catch { /* optional */ }
-  return Math.round(gb * 1024 * 1024 * 1024);
+// The options under "More options": remembered between runs, sent with every run.
+const OPTION_FIELDS = { extra: 2, connections: 0, speed: 0 };
+function number(id) {
+  const v = Number.parseFloat($(id).value);
+  return Number.isFinite(v) && v >= 0 ? v : OPTION_FIELDS[id];
+}
+function options() {
+  const gb = number("extra");
+  const connections = Math.min(64, Math.round(number("connections")));
+  const mb = number("speed");
+  try {
+    localStorage.setItem("options", JSON.stringify({ extra: gb, connections, speed: mb }));
+  } catch { /* optional */ }
+  return {
+    extra_space: Math.round(gb * 1024 * 1024 * 1024),
+    connections: connections > 0 ? connections : null,
+    max_rate: mb > 0 ? Math.round(mb * 1024 * 1024) : null,
+  };
 }
 try {
-  const saved = Number.parseFloat(localStorage.getItem("extraGb"));
-  if (Number.isFinite(saved) && saved >= 0) $("extra").value = String(saved);
+  const saved = JSON.parse(localStorage.getItem("options") || "{}");
+  for (const id of Object.keys(OPTION_FIELDS)) {
+    if (Number.isFinite(saved[id]) && saved[id] >= 0) $(id).value = String(saved[id]);
+  }
 } catch { /* optional */ }
 
 const baseName = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
@@ -350,7 +364,7 @@ async function start(next) {
   if (!zip.frame) zip.frame = requestAnimationFrame(animate);
   $("stop").focus();
   try {
-    const done = await invoke("start", { job: { ...job, extra_space: extraBytes() } });
+    const done = await invoke("start", { job: { ...job, ...options() } });
     lock(false);
     finished(done.headline, done.folder, done.notes, null);
   } catch (failure) {

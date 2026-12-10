@@ -259,3 +259,21 @@ with "already exists"; `--restart` gets past it.
   file). That means vendoring and patching a pure-Rust decoder such as `ruzstd` (slower than
   libzstd, bigger risk). Also possible: if an entry holds several frames, restart at the last
   completed frame with no cache; not checked on the user's file.
+
+## Server file name, speed limit and connections in the app (2026-12-10, 0.2.7)
+
+- The owner's links look like `host/download/<signed token>`; the app named the file "download".
+  `probe` now keeps the `Content-Disposition` name (`ProbeOutcome::{Ranged,NoRange}.name`,
+  parsed by `zs_net::content_disposition_name`: `filename*` first, then `filename`, last path
+  component only, unescaped backslashes kept so Windows paths are cut at the separator).
+  `Opened::server_name()` hands it on; `zs-app` `look` makes it safe (`server_file_name`:
+  Windows-invalid characters become `_`, reserved device names and empty results fall back to
+  the link's own name). The server's name wins over the link's, as in browsers. The engine's
+  single-file `.gz`/`.zst` naming from the URL is unchanged.
+- Speed limit: `Config::max_rate` (bytes/s, 0 = none), `zs_net::rate::shared(rate)` is one
+  process-wide pacer (a time-slot scheme, no saved-up idle time), used by `HttpSource` reads
+  and by the single-stream (no ranges) body. Process-wide on purpose: a limit means total
+  speed of the app, not per connection. Pacing sleeps after a chunk arrives and before it is
+  passed on, so TCP back-pressure does the actual slowing; it respects cancellation.
+- App `Job` gained `connections` (0/None = automatic, max 64) and `max_rate`; the window keeps
+  the three options (connections, speed, extra space) under "More options" in localStorage.

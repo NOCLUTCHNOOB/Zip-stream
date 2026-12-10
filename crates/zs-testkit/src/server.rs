@@ -44,6 +44,8 @@ pub struct Behavior {
     /// The first `count` distinct TCP connections (identified by peer port) to this file are
     /// throttled to `bps` bytes per second; later connections are not.
     pub slow_connections: Option<(usize, u64)>,
+    /// Sent as `Content-Disposition` (the whole header value).
+    pub content_disposition: Option<String>,
 }
 
 impl Default for Behavior {
@@ -59,6 +61,7 @@ impl Default for Behavior {
             slow_range_start: None,
             global_bps: None,
             slow_connections: None,
+            content_disposition: None,
         }
     }
 }
@@ -294,6 +297,10 @@ async fn handle(
     }
     if let Some(e) = &etag {
         resp.headers_mut().insert(header::ETAG, hv(e));
+    }
+    if let Some(d) = &b.content_disposition {
+        resp.headers_mut()
+            .insert(header::CONTENT_DISPOSITION, hv(d));
     }
 
     let range = match parsed {

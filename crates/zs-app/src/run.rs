@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use zs_engine::{
-    extract_folder, find_archives, open, open_file, parse_input, CancellationToken,
+    extract_folder, find_archives, open, open_file, parse_input, CancellationToken, Connections,
     DownloadRequest, Error, ExtractReport, ExtractRequest, Fingerprint, FolderStep, Input, Opened,
     ProgressSink, Settings, Url,
 };
@@ -32,6 +32,12 @@ pub struct Job {
     /// `None`: the default.
     #[serde(default)]
     pub extra_space: Option<u64>,
+    /// Connections to use; `None` or 0: chosen automatically.
+    #[serde(default)]
+    pub connections: Option<usize>,
+    /// Download speed limit in bytes per second; `None` or 0: none.
+    #[serde(default)]
+    pub max_rate: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +116,11 @@ async fn run_from(
     let defaults = Settings::default();
     let settings = Settings {
         extra_space: job.extra_space.unwrap_or(defaults.extra_space),
+        connections: match job.connections {
+            Some(n) if n > 0 => Connections::Fixed(n.min(64)),
+            _ => Connections::Auto,
+        },
+        max_rate: job.max_rate.unwrap_or(0),
         ..defaults
     };
     let dest = dest_path(&job.dest)?;

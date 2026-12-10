@@ -51,6 +51,9 @@ pub struct ExtractArgs {
     /// can continue after a restart (0 = none: it starts again).
     #[arg(long, default_value = "2GiB", value_parser = parse_size)]
     pub extra_space: u64,
+    /// Download speed limit per second, for example `5MiB` (0 = no limit).
+    #[arg(long, default_value = "0", value_parser = parse_size)]
+    pub max_speed: u64,
     /// Start over: extract everything again, overwriting existing files with the same names.
     #[arg(long)]
     pub restart: bool,

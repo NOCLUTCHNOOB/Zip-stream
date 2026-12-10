@@ -14,6 +14,7 @@ use zs_core::{
 
 use crate::control::{is_web_page, Fingerprint, LinkControl, LinkState};
 use crate::header::{parse_content_range, range_header};
+use crate::rate::RateLimiter;
 use crate::retry::{retry_with, RetryPolicy};
 
 pub(crate) fn map_reqwest(e: reqwest::Error) -> Error {
@@ -32,6 +33,8 @@ pub struct HttpSource {
     retry_after_ms: Arc<AtomicU64>,
     throttle_events: AtomicU64,
     received: AtomicU64,
+    /// The speed limit shared by the whole process, if one is set.
+    limiter: Option<Arc<RateLimiter>>,
 }
 
 impl HttpSource {
@@ -42,6 +45,7 @@ impl HttpSource {
         cfg: Config,
         cancel: CancellationToken,
     ) -> Self {
+        let cfg_rate = cfg.max_rate;
         let control = Arc::new(LinkControl::new(
             client.clone(),
             url,
@@ -58,6 +62,7 @@ impl HttpSource {
             retry_after_ms: Arc::new(AtomicU64::new(0)),
             throttle_events: AtomicU64::new(0),
             received: AtomicU64::new(0),
+            limiter: crate::rate::shared(cfg_rate),
         }
     }
 
@@ -154,6 +159,9 @@ impl HttpSource {
                     self.received
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     self.control.arrived(chunk.len() as u64);
+                    if let Some(l) = &self.limiter {
+                        l.pace(chunk.len(), &self.cancel).await?;
+                    }
                     if buf.len() as u64 + chunk.len() as u64 > expected_len {
                         return Err(Error::Network("body longer than requested range".into()));
                     }
@@ -346,6 +354,7 @@ impl RangeSource for HttpSource {
             resp,
             self.cfg.stall_timeout,
             self.cancel.clone(),
+            self.limiter.clone(),
         ))
     }
 }
@@ -355,11 +364,13 @@ pub(crate) fn body_stream(
     resp: reqwest::Response,
     stall: Duration,
     cancel: CancellationToken,
+    limiter: Option<Arc<RateLimiter>>,
 ) -> ByteStream {
     let stream = Box::pin(resp.bytes_stream());
     Box::pin(
         futures::stream::unfold((stream, false), move |(mut s, done)| {
             let cancel = cancel.clone();
+            let limiter = limiter.clone();
             async move {
                 if done {
                     return None;
@@ -372,6 +383,10 @@ pub(crate) fn body_stream(
                         Ok(Some(Err(e))) => Err(map_reqwest(e)),
                         Ok(Some(Ok(b))) => Ok(b),
                     },
+                };
+                let item = match (item, &limiter) {
+                    (Ok(b), Some(l)) => l.pace(b.len(), &cancel).await.map(|()| b),
+                    (other, _) => other,
                 };
                 let stop = item.is_err();
                 Some((item, (s, stop)))
@@ -628,5 +643,22 @@ mod tests {
             &data[..]
         );
         assert_eq!(s.requests_for("/f.bin").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_speed_limit_slows_reads_and_leaves_the_bytes_alone() {
+        let (s, data) = setup(600_000, Behavior::default()).await;
+        let cfg = Config {
+            max_rate: 300_000,
+            ..Config::default()
+        };
+        let src = make(&s, 600_000, None, cfg);
+        let t = std::time::Instant::now();
+        let got = src.read_range(ByteRange::new(0, 600_000)).await.unwrap();
+        let took = t.elapsed();
+        assert_eq!(&got[..], &data[..]);
+        // 600 kB at 300 kB/s: about two seconds, less the first chunk that goes at once.
+        assert!(took >= Duration::from_millis(1200), "{took:?}");
+        assert!(took < Duration::from_secs(8), "{took:?}");
     }
 }

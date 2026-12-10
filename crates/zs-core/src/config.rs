@@ -37,6 +37,9 @@ pub struct Config {
     /// zstd entry can continue after a restart (the whole compressed entry has to fit).
     /// Zero keeps nothing: such entries start again.
     pub extra_space: u64,
+    /// Speed limit for downloads, in bytes per second, shared by all connections of the
+    /// process. Zero: no limit.
+    pub max_rate: u64,
 }
 
 impl Default for Config {
@@ -63,6 +66,7 @@ impl Default for Config {
             checkpoint_min: 16 * MIB,
             checkpoint_every: 16 * MIB,
             extra_space: 2 * GIB,
+            max_rate: 0,
         }
     }
 }

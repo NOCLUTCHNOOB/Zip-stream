@@ -160,6 +160,7 @@ impl Opened {
                     }
                     _ => {
                         let outcome = ProbeOutcome::NoRange {
+                            name: None,
                             container,
                             total_len: Some(a.source.identity().total_len),
                             first_chunk: bytes::Bytes::new(),

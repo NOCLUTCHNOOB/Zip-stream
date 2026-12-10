@@ -233,6 +233,7 @@ pub async fn open_stream(
             total_len,
             first_chunk,
             rest,
+            ..
         } => OpenedStream {
             reader: Box::new(CountingReader::new(
                 StreamReader::new(first_chunk, rest, handle, cancel.clone()),

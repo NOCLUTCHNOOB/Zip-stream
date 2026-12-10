@@ -107,6 +107,7 @@ pub async fn extract(args: ExtractArgs, cancel: CancellationToken) -> Result<()>
         decode_threads: args.decode_threads,
         no_proxy: args.no_proxy,
         extra_space: args.extra_space,
+        max_rate: args.max_speed,
     };
     settings.validate()?;
     let opened = match parse_input(&args.source)? {

@@ -86,8 +86,11 @@ input[type="text"], input[type="number"], button {
 }
 
 input[type="text"], input[type="number"] { background: var(--bg); }
-#extra { width: 6em; margin: 0 0 8px; }
-#extra-help { font-size: 0.9em; margin-bottom: 18px; }
+#more { margin: 0 0 18px; }
+#more summary { cursor: pointer; margin-bottom: 8px; }
+#more input { width: 6em; margin: 0 0 6px; }
+#more p { font-size: 0.9em; }
+#more label { display: block; }
 #dest { background: var(--surface); }
 
 button { cursor: pointer; white-space: nowrap; }

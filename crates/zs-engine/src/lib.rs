@@ -76,6 +76,8 @@ pub struct Settings {
     /// Disk space beyond the extracted files that may be used to keep data for continuing
     /// zstd entries of a zip after a restart. Zero: they start again.
     pub extra_space: u64,
+    /// Speed limit for downloads in bytes per second, for the whole process. Zero: none.
+    pub max_rate: u64,
 }
 
 impl Default for Settings {
@@ -88,6 +90,7 @@ impl Default for Settings {
             decode_threads: None,
             no_proxy: false,
             extra_space: cfg.extra_space,
+            max_rate: cfg.max_rate,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Settings {
             block_size: self.block_size,
             window_bytes: self.window_bytes,
             extra_space: self.extra_space,
+            max_rate: self.max_rate,
             ..Config::default()
         };
         if let Some(t) = self.decode_threads {
@@ -168,6 +172,18 @@ pub fn open_file(path: &Path, settings: &Settings, cancel: CancellationToken) ->
 }
 
 impl Opened {
+    /// The file name the server suggested for a link (`Content-Disposition`), cut down to its
+    /// last component but otherwise as sent: make it safe before using it as a path.
+    pub fn server_name(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Link {
+                outcome: ProbeOutcome::Ranged { name, .. } | ProbeOutcome::NoRange { name, .. },
+                ..
+            } => name.as_deref(),
+            Origin::File(_) => None,
+        }
+    }
+
     pub fn container(&self) -> Container {
         match &self.origin {
             Origin::Link {

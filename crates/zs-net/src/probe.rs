@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use zs_core::{sniff, ByteStream, Config, Container, Error, Result, SourceIdentity};
 
 use crate::client::{build_client_with, ClientOptions};
-use crate::header::parse_content_range;
+use crate::header::{content_disposition_name, parse_content_range};
 use crate::retry::{retry_with, RetryPolicy};
 use crate::source::{body_stream, map_reqwest, HttpSource};
 
@@ -25,6 +25,8 @@ pub enum ProbeOutcome {
         source: HttpSource,
         container: Container,
         head: Bytes,
+        /// The file name the server suggests (`Content-Disposition`), as sent.
+        name: Option<String>,
     },
     /// The server answered 200 to a range request. The open connection is handed over:
     /// `first_chunk` followed by `rest` is the whole object from byte 0.
@@ -33,6 +35,8 @@ pub enum ProbeOutcome {
         total_len: Option<u64>,
         first_chunk: Bytes,
         rest: ByteStream,
+        /// The file name the server suggests (`Content-Disposition`), as sent.
+        name: Option<String>,
     },
 }
 
@@ -94,6 +98,10 @@ pub async fn probe_with(
     let status = resp.status().as_u16();
     HttpSource::check_encoding(resp.headers())?;
     let headers = resp.headers().clone();
+    let name = headers
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| content_disposition_name(&String::from_utf8_lossy(v.as_bytes())));
+    let limiter = crate::rate::shared(cfg.max_rate);
     let cr = headers
         .get(CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
@@ -130,7 +138,7 @@ pub async fn probe_with(
             let total = cr
                 .and_then(|c| c.total)
                 .ok_or_else(|| Error::Network("206 without a usable Content-Range total".into()))?;
-            let mut stream = body_stream(resp, cfg.stall_timeout, cancel.clone());
+            let mut stream = body_stream(resp, cfg.stall_timeout, cancel.clone(), None);
             let mut head = BytesMut::new();
             while let Some(chunk) = stream.next().await {
                 head.extend_from_slice(&chunk?);
@@ -146,6 +154,7 @@ pub async fn probe_with(
                 source: make_source(make_identity(total)),
                 container,
                 head,
+                name,
             })
         }
         // An empty object: `bytes 0-1023` is unsatisfiable and the server says `*/0`.
@@ -153,10 +162,11 @@ pub async fn probe_with(
             source: make_source(make_identity(0)),
             container: Container::Raw,
             head: Bytes::new(),
+            name,
         }),
         200 => {
             let total_len = resp.content_length();
-            let mut stream = body_stream(resp, cfg.stall_timeout, cancel.clone());
+            let mut stream = body_stream(resp, cfg.stall_timeout, cancel.clone(), limiter);
             let mut first = BytesMut::new();
             while (first.len() as u64) < PROBE_BYTES {
                 match stream.next().await {
@@ -171,6 +181,7 @@ pub async fn probe_with(
                 total_len,
                 first_chunk,
                 rest: stream,
+                name,
             })
         }
         code => Err(Error::HttpStatus(code)),
@@ -213,6 +224,7 @@ mod tests {
             source,
             container,
             head,
+            ..
         } = run(&s, "/f.bin").await.unwrap()
         else {
             panic!("expected Ranged");
@@ -245,6 +257,7 @@ mod tests {
             total_len,
             first_chunk,
             mut rest,
+            ..
         } = run(&s, "/f.bin").await.unwrap()
         else {
             panic!("expected NoRange");
@@ -301,6 +314,7 @@ mod tests {
             source,
             container,
             head,
+            ..
         } = run(&s, "/f.bin").await.unwrap()
         else {
             panic!("expected Ranged");
@@ -364,5 +378,31 @@ mod tests {
         };
         assert_eq!(c1, Container::Gzip);
         assert_eq!(c2, Container::Tar);
+    }
+
+    #[tokio::test]
+    async fn the_servers_file_name_comes_out_of_the_probe() {
+        for ranges in [true, false] {
+            let s = TestServer::start().await;
+            s.add_file(
+                "/download/abc",
+                sample_zip(),
+                Behavior {
+                    ranges,
+                    content_disposition: Some(r#"attachment; filename="Real Name.zip""#.into()),
+                    ..Behavior::default()
+                },
+            );
+            let name = match run(&s, "/download/abc").await.unwrap() {
+                ProbeOutcome::Ranged { name, .. } | ProbeOutcome::NoRange { name, .. } => name,
+            };
+            assert_eq!(name.as_deref(), Some("Real Name.zip"), "ranges: {ranges}");
+        }
+        let s = TestServer::start().await;
+        s.add_file("/f.zip", sample_zip(), Behavior::default());
+        match run(&s, "/f.zip").await.unwrap() {
+            ProbeOutcome::Ranged { name, .. } => assert_eq!(name, None),
+            ProbeOutcome::NoRange { .. } => panic!("expected Ranged"),
+        }
     }
 }

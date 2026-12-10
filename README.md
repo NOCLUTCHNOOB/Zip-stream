@@ -30,7 +30,9 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
   16 MiB back; it is written as `name.zspart` until it is complete. A zstd file keeps its
   downloaded compressed data in `name.zscache` meanwhile and is decoded again from that; this
   is limited by the "extra disk space" setting (default 2 GB, `--extra-space` on the command
-  line): a zstd file whose compressed data does not fit starts again. Small files and tar
+  line): a zstd file whose compressed data does not fit starts again.
+  "More options" in the window also has the number of connections and a speed limit
+  (`--connections` and `--max-speed` on the command line). Small files and tar
   archives start again. 7z and RAR archives start from the beginning.
 - The links of unfinished runs are kept in a file only your user can read
   (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).

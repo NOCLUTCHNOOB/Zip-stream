@@ -90,6 +90,23 @@ pub(crate) fn link_file_name(url: &Url) -> String {
     }
 }
 
+/// The name a server suggests, made safe to use as a file name here: characters Windows does
+/// not allow become `_`. `None` if nothing usable is left.
+fn server_file_name(raw: &str) -> Option<String> {
+    let swapped: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = swapped.trim().trim_end_matches(['.', ' ']).to_string();
+    is_plain_name(&name).then_some(name)
+}
+
 /// Safe as a file name on Windows as well as elsewhere.
 fn is_plain_name(n: &str) -> bool {
     let stem = n.split('.').next().unwrap_or(n).trim().to_ascii_uppercase();
@@ -165,7 +182,10 @@ pub async fn look(
             let opened = open(&url, &settings, cancel)
                 .await
                 .map_err(|e| explain(&e))?;
-            let name = link_file_name(&url);
+            let name = opened
+                .server_name()
+                .and_then(server_file_name)
+                .unwrap_or_else(|| link_file_name(&url));
             let folder = default_folder_name(Path::new(&name));
             let mut found = describe(opened, Kind::Link, name.clone()).await?;
             found.extract_to = free_folder(downloads, &folder);

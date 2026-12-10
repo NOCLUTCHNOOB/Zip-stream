@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.7 (2026-12-10)
+
+- **Downloads are named by the server.** A link like `.../download/<long code>` used to be saved
+  as "download". The app now uses the file name the server sends (`Content-Disposition`) for
+  the file and for the folder it extracts to, and falls back to the link's name when there is
+  none. Folders in the name are dropped and characters Windows refuses become `_`, so a server
+  cannot send a file outside the folder you chose.
+- **Speed limit.** New "Speed limit (MB/s)" option (CLI: `--max-speed 5MiB`), shared by all
+  connections, so other things keep some of the line. 0 means no limit.
+- **Connections.** New "Connections" option (CLI: `--connections`, already there). 0 chooses
+  for you.
+- The three options are under "More options" in the window, together with the extra disk
+  space setting, and are remembered.
+
 ## 0.2.6 (2026-12-10)
 
 - **Extra disk space is now limited.** 0.2.5 kept a Zstandard file's whole compressed data on

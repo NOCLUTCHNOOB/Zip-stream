@@ -24,6 +24,8 @@ fn job(input: &str, action: Action, dest: &str) -> Job {
         replace: false,
         resume: false,
         extra_space: None,
+        connections: None,
+        max_rate: None,
     }
 }
 
@@ -639,4 +641,76 @@ async fn big_file_continues(dog: &Watchdog, root: &std::path::Path) {
     assert!(std::fs::read(dest.join("disk.img")).unwrap() == big);
     assert!(!dest.join("disk.img.zspart").exists());
     assert!(saved.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_is_named_after_what_the_server_says() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let zip = zip_deflate(&[("a.txt", compressible(1, 5_000))]);
+    let server = TestServer::start().await;
+    let named = |header: &str| Behavior {
+        content_disposition: Some(header.to_string()),
+        ..Behavior::default()
+    };
+    server.add_file(
+        "/download/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        zip.clone(),
+        named(r#"attachment; filename="Dirt-Town-Repack.zip""#),
+    );
+    server.add_file(
+        "/evil",
+        zip.clone(),
+        named(r#"attachment; filename="..\..\Windows\a:b?.zip""#),
+    );
+    server.add_file(
+        "/device",
+        zip.clone(),
+        named(r#"attachment; filename="CON.zip""#),
+    );
+    let d = tempfile::tempdir().unwrap();
+
+    let url =
+        server.url("/download/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+    let found = see(&url, d.path()).await.unwrap();
+    assert_eq!(found.name, "Dirt-Town-Repack.zip");
+    assert!(
+        found.extract_to.ends_with("Dirt-Town-Repack"),
+        "{}",
+        found.extract_to
+    );
+    assert!(found.download_to.ends_with("Dirt-Town-Repack.zip"));
+
+    // Folders and characters Windows refuses never reach the path.
+    let found = see(&server.url("/evil"), d.path()).await.unwrap();
+    assert_eq!(found.name, "a_b_.zip");
+    assert!(Path::new(&found.download_to).starts_with(d.path()));
+
+    // A reserved device name falls back to the link's own name.
+    let found = see(&server.url("/device"), d.path()).await.unwrap();
+    assert_eq!(found.name, "device");
+}
+
+#[tokio::test]
+async fn a_speed_limit_slows_a_download() {
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    let data = pseudo_random(5, 600_000);
+    let server = TestServer::start().await;
+    server.add_file("/big.bin", data.clone(), Behavior::default());
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("big.bin");
+    let mut j = job(
+        &server.url("/big.bin"),
+        Action::Download,
+        &out.to_string_lossy(),
+    );
+    j.max_rate = Some(300_000);
+    j.connections = Some(2);
+    let t = std::time::Instant::now();
+    go(j).await.unwrap();
+    assert!(
+        t.elapsed() >= std::time::Duration::from_millis(1200),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), data);
 }
