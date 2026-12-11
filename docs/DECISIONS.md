@@ -277,3 +277,44 @@ with "already exists"; `--restart` gets past it.
   passed on, so TCP back-pressure does the actual slowing; it respects cancellation.
 - App `Job` gained `connections` (0/None = automatic, max 64) and `max_rate`; the window keeps
   the three options (connections, speed, extra space) under "More options" in localStorage.
+
+## Passwords for zip (0.2.8, 2026-12-11)
+
+- Decided with the owner: "Zip passwords" was picked from queue / passwords / notification /
+  7z-RAR resume.
+- Formats: ZipCrypto (general purpose bit 0) and WinZip AES (method 99 with extra field 0x9901,
+  AE-1 and AE-2, 128/192/256 bit). Strong/certificate encryption (bit 6) stays `Unsupported`.
+  `central.rs` reads the encryption (the AES field replaces method 99 with the real method),
+  `plan.rs` carries `flags` and `Encryption` per entry, `crypt.rs` has the ciphers.
+- Crypto crates: RustCrypto (`aes`, `ctr`, `hmac`, `sha1`, `pbkdf2`), all already in the tree
+  through `sevenz-rust2` or small; SHA-1 is required by the WinZip format (PBKDF2-HMAC-SHA1,
+  1000 rounds, a 2-byte password verifier, a 10-byte HMAC-SHA1 tag). The tag is compared with
+  `verify_truncated_left` (constant time). Passwords are used as UTF-8 bytes, like WinZip and
+  Info-ZIP do.
+- ZipCrypto's 12-byte header check accepts the CRC byte, or the DOS time byte when bit 3 (data
+  descriptor) is set, because writers differ. One in 256 wrong passwords still passes that
+  check; the data then fails to decode or fails its CRC, and the error says "damaged or the
+  password is wrong".
+- AE-2 stores a zero CRC, so the entry's CRC is not checked (`has_crc`); the HMAC is the check.
+  AES `finish()` drains unread ciphertext into the HMAC, since decoders stop early.
+- Ahead of any download or write, `crypt::check_early` reads the local header and the first
+  `12` or `salt + 2` bytes of the first protected file (two small ranged reads) and checks the
+  password. `Error::PasswordRequired` / `Error::WrongPassword` are new; the app's `Failure`
+  has `password: true` so the window shows a prompt and "Try again".
+- Protected entries are never continued mid-file (`can_continue` is false for them): the cipher
+  state is not saved, and extra bookkeeping for a rare case was not worth it. Finished files
+  are kept as for every zip. With `verify`, AE-2 files cannot be re-checked by CRC and are
+  extracted again.
+- The password type is `zs_core::Password`: `Debug` prints "hidden", no `Serialize`. The app's
+  `Job.password` is a `Secret` with the same properties; `Unfinished::of` copies named fields
+  only, and a test checks the saved list never contains it. The window keeps it in a JS
+  variable, never in localStorage, and clears it when another source is looked at. A run from
+  the Unfinished list passes an empty password, so a protected one asks again.
+- Zips served without ranges use the `zip` crate's streaming reader, which cannot open protected
+  entries; its error is mapped to a message that says to download first.
+- Not done: passwords for 7z and RAR (the 7z library supports them; wiring it is separate work),
+  strong encryption, saving the cipher position inside a big protected file.
+- Tests use archives made by Info-ZIP and 7-Zip (`crates/zs-zip/tests/data`, README there lists
+  the commands). A zip with an AES password containing non-ASCII letters could not be made with
+  7-Zip (it refuses them), so only ZipCrypto covers that case.
+

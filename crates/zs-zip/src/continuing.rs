@@ -48,6 +48,8 @@ pub fn can_continue(e: &ZipEntryPlan, rel: &RelPath, min: u64, taken: &HashSet<S
     let partial = format!("{name}{PARTIAL_SUFFIX}").to_lowercase();
     let cache = format!("{name}{CACHE_SUFFIX}").to_lowercase();
     matches!(e.method, Method::Stored | Method::Deflate | Method::Zstd)
+        // A protected file starts again if stopped: its cipher state is not saved.
+        && !e.encryption.is_encrypted()
         && e.compressed_size >= min
         && rel
             .components()
@@ -577,4 +579,49 @@ fn run_zstd<R: Read>(
     let done = writer.finish(Some(entry.crc32), mtime, mode);
     ctx.root.remove_cache(rel);
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypt::{AesStrength, Encryption};
+    use crate::plan::EntryKind;
+
+    fn entry(encryption: Encryption) -> ZipEntryPlan {
+        let size = 100 * 1024 * 1024;
+        ZipEntryPlan {
+            index: 0,
+            name: "big.bin".into(),
+            kind: EntryKind::File,
+            method: Method::Deflate,
+            compressed_size: size,
+            uncompressed_size: size * 2,
+            crc32: 0,
+            local_offset: 0,
+            span: ByteRange::new(0, size + 100),
+            unix_mode: None,
+            dos_time: (0, 0),
+            flags: 0,
+            encryption,
+        }
+    }
+
+    #[test]
+    fn a_protected_file_starts_again_when_stopped() {
+        let rel = zs_sink::sanitize_entry_path("big.bin").unwrap();
+        let taken = HashSet::new();
+        let min = 16 * 1024 * 1024;
+        assert!(can_continue(&entry(Encryption::None), &rel, min, &taken));
+        assert!(!can_continue(
+            &entry(Encryption::ZipCrypto),
+            &rel,
+            min,
+            &taken
+        ));
+        let aes = Encryption::Aes {
+            strength: AesStrength::Aes256,
+            v2: true,
+        };
+        assert!(!can_continue(&entry(aes), &rel, min, &taken));
+    }
 }

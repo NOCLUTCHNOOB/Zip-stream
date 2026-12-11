@@ -368,6 +368,7 @@ async fn over_http(
             cancel: CancellationToken::new(),
             journal: None,
             check_space: false,
+            password: None,
         },
     )
     .await;

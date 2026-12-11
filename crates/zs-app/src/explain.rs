@@ -17,6 +17,8 @@ pub struct Failure {
     /// A big file that was only partly written and will be continued, not started again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<Kept>,
+    /// The password is missing or wrong: the window asks for it and tries again.
+    pub password: bool,
 }
 
 /// A half-written file inside an archive, and how much of it is saved.
@@ -36,6 +38,7 @@ impl Failure {
             stopped: false,
             can_resume: false,
             kept: None,
+            password: false,
         }
     }
 }
@@ -47,8 +50,16 @@ pub fn explain(e: &Error) -> Failure {
     let lower = detail.to_lowercase();
     let message = match e {
         Error::Cancelled => "Stopped.".to_string(),
+        Error::PasswordRequired => {
+            "This archive is password-protected. Enter the password and try again.".into()
+        }
+        Error::WrongPassword => "That password doesn't match. Check it and try again.".into(),
+        // Garbage that slipped past the quick password check looks like damage.
+        Error::Corrupt(_) if lower.contains("password is wrong") => {
+            "The data didn't check out: the file is damaged, or the password is wrong.".into()
+        }
         _ if lower.contains("encrypt") || lower.contains("password") => {
-            "This archive is password-protected. ZipStream can't open those yet.".into()
+            "This archive is protected in a way ZipStream can't open yet.".into()
         }
         Error::HttpStatus(401 | 403) => {
             "The server refused the link. It may have expired: copy a fresh one.".into()
@@ -89,6 +100,7 @@ pub fn explain(e: &Error) -> Failure {
         stopped: matches!(e, Error::Cancelled),
         can_resume: false,
         kept: None,
+        password: matches!(e, Error::PasswordRequired | Error::WrongPassword),
     }
 }
 
@@ -111,7 +123,16 @@ mod tests {
     #[test]
     fn common_errors_say_what_to_do() {
         let m = |e: Error| explain(&e).message;
-        assert!(m(Error::Unsupported("encrypted".into())).contains("password-protected"));
+        assert!(m(Error::PasswordRequired).contains("Enter the password"));
+        assert!(m(Error::WrongPassword).contains("doesn't match"));
+        assert!(m(Error::Corrupt(
+            "x (the data is damaged or the password is wrong)".into()
+        ))
+        .contains("or the password is wrong"));
+        assert!(
+            m(Error::Unsupported("strong (certificate) encryption".into()))
+                .contains("can't open yet")
+        );
         assert!(m(Error::HttpStatus(403)).contains("expired"));
         let exists = std::io::Error::new(
             ErrorKind::AlreadyExists,

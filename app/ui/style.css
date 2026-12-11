@@ -45,7 +45,8 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-header > label, #dest-label, #link-panel label, #retry-form label {
+header > label, #dest-label, #link-panel label, #retry-form label,
+#password-box label, #password-form label {
   display: block;
   margin-bottom: 6px;
   font-weight: 600;
@@ -76,7 +77,7 @@ p { margin: 0 0 12px; max-width: 62ch; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; min-width: 0; }
 
-input[type="text"], input[type="number"], button {
+input[type="text"], input[type="number"], input[type="password"], button {
   font: inherit;
   color: inherit;
   border: 1px solid var(--line);
@@ -85,7 +86,7 @@ input[type="text"], input[type="number"], button {
   padding: 7px 12px;
 }
 
-input[type="text"], input[type="number"] { background: var(--bg); }
+input[type="text"], input[type="number"], input[type="password"] { background: var(--bg); }
 #more { margin: 0 0 18px; }
 #more summary { cursor: pointer; margin-bottom: 8px; }
 #more input { width: 6em; margin: 0 0 6px; }
@@ -197,3 +198,6 @@ fieldset {
   overflow: hidden;
   clip-path: inset(50%);
 }
+
+#password-box { margin: 14px 0; }
+#password-box input, #password-form input { width: 100%; box-sizing: border-box; }

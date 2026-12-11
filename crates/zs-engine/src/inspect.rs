@@ -15,6 +15,8 @@ pub struct ZipSummary {
     pub entries: u64,
     pub compressed: u64,
     pub uncompressed: u64,
+    /// Some files need a password to extract.
+    pub encrypted: bool,
 }
 
 impl From<&ZipPlan> for ZipSummary {
@@ -23,6 +25,7 @@ impl From<&ZipPlan> for ZipSummary {
             entries: p.entries.len() as u64,
             compressed: p.total_compressed,
             uncompressed: p.total_uncompressed,
+            encrypted: p.is_encrypted(),
         }
     }
 }

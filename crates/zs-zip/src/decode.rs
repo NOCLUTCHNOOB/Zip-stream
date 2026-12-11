@@ -3,9 +3,10 @@
 use std::io::{self, Read};
 
 use flate2::read::DeflateDecoder;
-use zs_core::{Error, Result};
+use zs_core::{Error, Password, Result};
 use zs_sink::{dos_to_system_time, EntryWriter};
 
+use crate::crypt::{payload_len, Decrypted, Encryption, ZipCryptoCheck};
 use crate::local::read_local_header;
 use crate::plan::{Method, ZipEntryPlan};
 
@@ -54,35 +55,66 @@ pub fn run_entry<R: Read>(
     mut stream: R,
     entry: &ZipEntryPlan,
     mut writer: EntryWriter,
+    password: Option<&Password>,
 ) -> Result<u64> {
     read_local_header(&mut stream, entry.name.as_bytes())?;
     {
-        let data = (&mut stream).take(entry.compressed_size);
-        match entry.method {
-            Method::Stored => {
-                let n = pump(data, &mut writer)?;
-                if n != entry.compressed_size {
-                    return Err(Error::Corrupt(format!(
-                        "{}: truncated stored data",
-                        entry.name
-                    )));
-                }
+        let raw = (&mut stream).take(entry.compressed_size);
+        let check = ZipCryptoCheck::new(entry.crc32, entry.dos_time.1, entry.flags);
+        let mut data = Decrypted::open(
+            raw,
+            entry.encryption,
+            entry.compressed_size,
+            check,
+            password,
+        )?;
+        let decoded = decode_data(&mut data, entry, &mut writer);
+        match decoded {
+            Ok(()) => data.finish()?,
+            // Garbage from a wrong password that slipped past the quick check (1 in 256 for
+            // ZipCrypto) looks like damaged data; say both.
+            Err(Error::Corrupt(m)) if entry.encryption == Encryption::ZipCrypto => {
+                return Err(Error::Corrupt(format!(
+                    "{m} (the data is damaged or the password is wrong)"
+                )));
             }
-            Method::Deflate => {
-                pump(DeflateDecoder::new(data), &mut writer)?;
-            }
-            Method::Zstd => {
-                let decoder = zstd::stream::read::Decoder::new(data).map_err(io_to_error)?;
-                pump(decoder, &mut writer)?;
-            }
-            Method::Other(m) => return Err(Error::Unsupported(format!("zip method {m}"))),
+            Err(e) => return Err(e),
         }
     }
     io::copy(&mut stream, &mut io::sink()).map_err(io_to_error)?;
     let mtime = dos_to_system_time(entry.dos_time.0, entry.dos_time.1);
     // Never apply a mode that would make the file unreadable for its owner.
     let mode = entry.unix_mode.filter(|m| m & 0o400 != 0);
-    writer.finish(Some(entry.crc32), mtime, mode)
+    // AE-2 stores no CRC; its authentication code was checked above.
+    let crc = entry.encryption.has_crc().then_some(entry.crc32);
+    writer.finish(crc, mtime, mode)
+}
+
+fn decode_data<R: Read>(
+    data: &mut R,
+    entry: &ZipEntryPlan,
+    writer: &mut EntryWriter,
+) -> Result<()> {
+    match entry.method {
+        Method::Stored => {
+            let n = pump(&mut *data, writer)?;
+            if n != payload_len(entry.compressed_size, entry.encryption) {
+                return Err(Error::Corrupt(format!(
+                    "{}: truncated stored data",
+                    entry.name
+                )));
+            }
+        }
+        Method::Deflate => {
+            pump(DeflateDecoder::new(&mut *data), writer)?;
+        }
+        Method::Zstd => {
+            let decoder = zstd::stream::read::Decoder::new(&mut *data).map_err(io_to_error)?;
+            pump(decoder, writer)?;
+        }
+        Method::Other(m) => return Err(Error::Unsupported(format!("zip method {m}"))),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -122,7 +154,7 @@ mod tests {
             let w = self
                 .root
                 .create_file(&rel, Some(e.uncompressed_size), OpenMode::CreateNew)?;
-            run_entry(Cursor::new(span_bytes.to_vec()), e, w)
+            run_entry(Cursor::new(span_bytes.to_vec()), e, w, None)
         }
         fn span(&self, e: &ZipEntryPlan) -> Vec<u8> {
             self.zip[e.span.start as usize..e.span.end as usize].to_vec()

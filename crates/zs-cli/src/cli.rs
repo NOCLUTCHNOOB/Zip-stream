@@ -66,6 +66,10 @@ pub struct ExtractArgs {
     /// Do not check free disk space before starting.
     #[arg(long)]
     pub no_space_check: bool,
+    /// Password for a protected zip. Anyone on this computer can see command-line arguments,
+    /// so setting the `ZS_PASSWORD` environment variable instead is safer.
+    #[arg(long, value_parser = parse_password)]
+    pub password: Option<zs_engine::Password>,
     /// Ignore proxy environment variables (useful for local servers).
     #[arg(long)]
     pub no_proxy: bool,
@@ -134,6 +138,10 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     };
     n.checked_mul(mult)
         .ok_or_else(|| format!("size too large: {s}"))
+}
+
+fn parse_password(s: &str) -> Result<zs_engine::Password, String> {
+    Ok(zs_engine::Password::new(s))
 }
 
 #[cfg(test)]

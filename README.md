@@ -58,8 +58,9 @@ Excel and APK files are left alone) and extracts each into its own folder under 
 archive whose folder already has files is left alone and reported as not extracted. Local files
 are never modified. Local files and folders need version 0.1.4 or newer.
 
-Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; zip methods such as
-bzip2, xz, PPMd and AES encryption are refused with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
+Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; password-protected
+zips with ZipCrypto or WinZip AES, see below; zip methods such as bzip2, xz and PPMd are refused
+with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
 the optional `rar` feature. Servers without range support work too (one stream, still 1x disk).
 
 Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,
@@ -93,4 +94,12 @@ feature, `zipstream extract` of a RAR prints
 Supported RAR input: stored and compressed RAR4/RAR5, solid RAR5, unicode names, read as one
 sequential stream (ordered parallel block fetching on servers with ranges, no entry
 parallelism and no resume). Symlinks, hard links and file copies are skipped with a warning.
-Encrypted and multi-volume archives are refused. See `docs/SECURITY.md` for the C-library risk.
+Encrypted and multi-volume RAR archives are refused. See `docs/SECURITY.md` for the C-library risk.
+
+Passwords: a zip protected with a password (ZipCrypto, or WinZip AES-128/192/256) extracts when you
+give the password: the window shows a Password box, the command line takes `--password` or the
+`ZS_PASSWORD` environment variable (safer, because other programs can read arguments). A wrong
+or missing password is reported before anything is downloaded or written. The password is used
+for one run and never saved. A protected file that is stopped starts again from its beginning
+(finished files are kept). Not supported: strong (certificate) zip encryption, passwords for 7z
+and RAR, and protected zips on servers without range support (download first, then extract).

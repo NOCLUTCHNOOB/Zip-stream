@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.8 (2026-12-11)
+
+- **Password-protected zips.** ZipStream now opens zips protected with the old zip password
+  ("ZipCrypto", what Info-ZIP and Windows Explorer make) and with WinZip AES (AES-128, -192 and
+  -256, what 7-Zip makes). When a zip needs a password the window shows a Password box (command
+  line: `--password`, or the `ZS_PASSWORD` environment variable, which is safer because other
+  programs can read command-line arguments).
+- A missing or wrong password is reported **before anything is downloaded or written**: the
+  app reads the first few bytes of the first protected file and checks the password against
+  them. A wrong password never leaves half-extracted files behind. If it is missing or wrong
+  at that point, the result screen asks for it and offers "Try again".
+- AES data is checked with its own authentication code, so changed or damaged data is caught
+  even if the password was right.
+- **The password is never saved.** It is used for the run only: not in the unfinished list, the
+  resume journal or logs, and it is shown as "hidden" if the program prints its own state. An
+  unfinished run from the Unfinished list asks for the password again.
+- **Limits.** A protected file that is stopped starts again from its beginning when resumed
+  (files that finished are kept); the position inside a big file is not saved for protected
+  files. Zips that need the whole file read in order (servers without range support) cannot
+  be opened while downloading: the app says to download first, then extract the saved file.
+  Strong ("certificate") zip encryption, and passwords for 7z and RAR, are not supported yet.
+- ZipCrypto is weak by design and is supported only so old archives can be opened.
+
 ## 0.2.7 (2026-12-10)
 
 - **Downloads are named by the server.** A link like `.../download/<long code>` used to be saved

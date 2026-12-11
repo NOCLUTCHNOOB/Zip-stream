@@ -19,6 +19,11 @@ zstd.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
 crc32fast.workspace = true
+aes = "0.9"
+ctr = "0.10.1"
+hmac = "0.13.0"
+sha1 = "0.11.0"
+pbkdf2 = "0.13.0"
 
 [features]
 # Test-only environment hooks (abort after N entries, fake free space). Never in releases.

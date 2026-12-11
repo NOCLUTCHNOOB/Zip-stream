@@ -72,6 +72,12 @@ fn extract_request(args: &ExtractArgs, dest: PathBuf) -> ExtractRequest {
         verify: args.verify,
         durable: args.durable,
         check_space: !args.no_space_check,
+        password: args.password.clone().or_else(|| {
+            std::env::var("ZS_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(zs_engine::Password::new)
+        }),
     }
 }
 

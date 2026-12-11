@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use zs_core::{ByteRange, Config, Error, ProgressEvent, ProgressSink, Result};
+use zs_core::{ByteRange, Config, Error, Password, ProgressEvent, ProgressSink, Result};
 use zs_sink::{DestRoot, Journal, JournalEntry, OpenMode, RelPath};
 
 use crate::continuing::{self, Start};
@@ -161,6 +161,8 @@ pub struct UnitCtx<'a> {
     pub(crate) checkpoint_every: u64,
     /// Disk space for the compressed data kept for zstd entries.
     pub(crate) cache: &'a continuing::CachePool,
+    /// For protected entries.
+    pub password: Option<&'a Password>,
     /// Test hook: `(finished counter, limit)`. Once `limit` entries finished, stop with
     /// `Cancelled`. Always `None` unless the `test-hooks` feature is on.
     pub abort_after: Option<(&'a AtomicU64, u64)>,
@@ -194,7 +196,7 @@ pub fn run_unit<R: Read>(mut stream: R, unit: &Unit, ctx: &UnitCtx<'_>) -> Resul
                 let writer = ctx
                     .root
                     .create_file(rel, Some(e.uncompressed_size), ctx.mode)?;
-                run_entry((&mut stream).take(e.span.len()), e, writer)?
+                run_entry((&mut stream).take(e.span.len()), e, writer, ctx.password)?
             }
         };
         if let Some(j) = ctx.journal {
@@ -241,6 +243,8 @@ mod tests {
             span: ByteRange::new(start, end),
             dos_time: (0, 0),
             unix_mode: None,
+            flags: 0,
+            encryption: crate::crypt::Encryption::None,
         };
         (e, zs_sink::sanitize_entry_path(name).unwrap())
     }

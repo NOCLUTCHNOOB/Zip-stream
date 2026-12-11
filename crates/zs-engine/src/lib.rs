@@ -35,7 +35,7 @@ pub use text::{container_name, default_out_name, parse_input, parse_url, scrub, 
 
 pub use reqwest::Url;
 pub use tokio_util::sync::CancellationToken;
-pub use zs_core::{Config, Container, Error, ProgressEvent, ProgressSink, Result};
+pub use zs_core::{Config, Container, Error, Password, ProgressEvent, ProgressSink, Result};
 pub use zs_net::{Fingerprint, LinkControl, LinkState};
 pub use zs_raw::RawReport;
 pub use zs_zip::ExtractReport;

@@ -27,6 +27,13 @@ pub struct ZipStreamReport {
 fn map_zip_error(e: ZipError) -> Error {
     match e {
         ZipError::Io(e) => io_to_error(e),
+        ZipError::UnsupportedArchive(m) if m.to_lowercase().contains("password") => {
+            Error::Unsupported(
+                "this zip is protected, and the server doesn't allow reading it in parts; \
+                 download it first, then extract the saved file with the password"
+                    .into(),
+            )
+        }
         ZipError::UnsupportedArchive(m) => {
             Error::Unsupported(format!("zip cannot be streamed: {m}"))
         }

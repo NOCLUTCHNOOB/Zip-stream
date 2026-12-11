@@ -5,6 +5,7 @@ use zs_core::{ByteRange, Config, Error, RangeSource, Result};
 
 use crate::bytes::slice;
 use crate::central::{parse_central, RawEntry, CD_SIG};
+use crate::crypt::{payload_len, Encryption};
 use crate::eocd::{find_eocd, find_zip64_locator, parse_zip64_eocd, ZIP64_EOCD_LEN};
 
 const LOCAL_HEADER_MIN: u64 = 30;
@@ -46,6 +47,18 @@ pub struct ZipEntryPlan {
     pub unix_mode: Option<u32>,
     /// `(date, time)` as stored; converted by the sink.
     pub dos_time: (u16, u16),
+    /// The general purpose flags (bit 3 means a data descriptor follows the data).
+    pub flags: u16,
+    pub encryption: Encryption,
+}
+
+impl ZipPlan {
+    /// Whether any file in the archive is password protected.
+    pub fn is_encrypted(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.kind != EntryKind::Dir && e.encryption.is_encrypted())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +120,15 @@ pub fn build_plan(raw: Vec<RawEntry>, cd: ByteRange, cfg: &Config) -> Result<Zip
             93 => Method::Zstd,
             m => Method::Other(m),
         };
-        if method == Method::Stored && e.compressed_size != e.uncompressed_size {
+        if e.encryption.is_encrypted() && e.compressed_size < e.encryption.overhead() {
+            return Err(Error::Corrupt(format!(
+                "protected entry {:?} is shorter than its header",
+                e.name
+            )));
+        }
+        if method == Method::Stored
+            && payload_len(e.compressed_size, e.encryption) != e.uncompressed_size
+        {
             return Err(Error::Corrupt(format!(
                 "stored entry {:?} has differing sizes",
                 e.name
@@ -145,6 +166,8 @@ pub fn build_plan(raw: Vec<RawEntry>, cd: ByteRange, cfg: &Config) -> Result<Zip
             span,
             unix_mode,
             dos_time: (e.dos_date, e.dos_time),
+            flags: e.flags,
+            encryption: e.encryption,
         });
     }
     Ok(ZipPlan {
@@ -574,10 +597,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn encrypted_entry_is_unsupported() {
+    async fn a_protected_entry_is_planned_and_reported() {
         let mut z = zip_deflate(&sample());
         let p = cd_positions(&z)[1];
         z[p + 8] |= 1;
+        let plan = plan_of(&z).await.0.unwrap();
+        assert!(plan.is_encrypted());
+        assert_eq!(plan.entries[1].encryption, Encryption::ZipCrypto);
+        assert_eq!(plan.entries[0].encryption, Encryption::None);
+    }
+
+    #[tokio::test]
+    async fn strong_encryption_is_unsupported() {
+        let mut z = zip_deflate(&sample());
+        let p = cd_positions(&z)[1];
+        z[p + 8] |= 0x41;
         assert!(matches!(plan_of(&z).await.0, Err(Error::Unsupported(_))));
     }
 

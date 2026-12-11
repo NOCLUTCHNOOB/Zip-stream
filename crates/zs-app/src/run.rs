@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use zs_engine::{
     extract_folder, find_archives, open, open_file, parse_input, CancellationToken, Connections,
     DownloadRequest, Error, ExtractReport, ExtractRequest, Fingerprint, FolderStep, Input, Opened,
-    ProgressSink, Settings, Url,
+    Password, ProgressSink, Settings, Url,
 };
 
 use crate::explain::{explain, Failure};
@@ -16,6 +16,24 @@ use crate::look::Action;
 use crate::progress::Progress;
 use crate::tidy_input;
 use crate::unfinished::{Saved, Unfinished};
+
+/// A password as it arrives from the window. It never prints, and it has no `Serialize`, so it
+/// cannot reach the unfinished list or a log by accident.
+#[derive(Clone, Default, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(hidden)")
+    }
+}
+
+impl Secret {
+    fn password(&self) -> Option<Password> {
+        (!self.0.is_empty()).then(|| Password::new(&self.0))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Job {
@@ -38,6 +56,9 @@ pub struct Job {
     /// Download speed limit in bytes per second; `None` or 0: none.
     #[serde(default)]
     pub max_rate: Option<u64>,
+    /// For a protected zip. Used for this run only; never saved.
+    #[serde(default)]
+    pub password: Option<Secret>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -157,6 +178,7 @@ async fn run_from(
     let request = ExtractRequest {
         restart: start_over,
         overwrite: job.replace,
+        password: job.password.as_ref().and_then(Secret::password),
         ..ExtractRequest::new(&dest)
     };
     let opened = match input {

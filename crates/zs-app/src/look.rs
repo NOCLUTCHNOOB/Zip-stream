@@ -36,6 +36,8 @@ pub struct Found {
     /// Entries and unpacked size, where they can be known beforehand (zip).
     pub files: Option<u64>,
     pub unpacked: Option<u64>,
+    /// Some files need a password to extract.
+    pub encrypted: bool,
     /// For a folder: the archives that would be extracted.
     pub archives: Vec<String>,
     /// What can be done; the first is the default.
@@ -219,6 +221,7 @@ async fn describe(opened: Opened, kind: Kind, name: String) -> Result<Found, Fai
         size: seen.total_len,
         files: None,
         unpacked: None,
+        encrypted: false,
         archives: Vec::new(),
         actions: Vec::new(),
         note: None,
@@ -239,6 +242,7 @@ async fn describe(opened: Opened, kind: Kind, name: String) -> Result<Found, Fai
             Some(Ok(zip)) => {
                 found.files = Some(zip.entries);
                 found.unpacked = Some(zip.uncompressed);
+                found.encrypted = zip.encrypted;
                 found.actions.push(Action::Extract);
             }
             Some(Err(e)) => why_not = Some(explain(&e).message),
@@ -280,6 +284,7 @@ fn folder(path: &Path) -> Result<Found, Failure> {
         size: Some(size),
         files: None,
         unpacked: None,
+        encrypted: false,
         archives: items
             .iter()
             .filter_map(|i| i.archive.file_name())

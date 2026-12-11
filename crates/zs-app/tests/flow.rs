@@ -26,6 +26,7 @@ fn job(input: &str, action: Action, dest: &str) -> Job {
         extra_space: None,
         connections: None,
         max_rate: None,
+        password: None,
     }
 }
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
-use zs_core::{Config, Container, Error, ProgressSink, RangeSource, Result};
+use zs_core::{Config, Container, Error, Password, ProgressSink, RangeSource, Result};
 use zs_net::ProbeOutcome;
 use zs_sink::SinkOptions;
 use zs_zip::{extract_zip, plan_zip, ExtractOptions, ExtractReport, JournalOptions, ZipPlan};
@@ -26,6 +26,8 @@ pub struct ExtractRequest {
     /// Flush the resume journal after every entry.
     pub durable: bool,
     pub check_space: bool,
+    /// For a protected zip. Never saved.
+    pub password: Option<Password>,
 }
 
 impl ExtractRequest {
@@ -38,6 +40,7 @@ impl ExtractRequest {
             verify: false,
             durable: false,
             check_space: true,
+            password: None,
         }
     }
 }
@@ -240,6 +243,7 @@ impl ExtractJob {
                 durable: request.durable,
             }),
             check_space: request.check_space,
+            password: request.password,
         };
         let result = match self.route {
             Route::Zip(source, plan) => extract_zip(source, plan, opts).await,

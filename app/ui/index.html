@@ -56,6 +56,12 @@
           <input id="dest" type="text" spellcheck="false" autocomplete="off">
           <button id="change" type="button">Change</button>
         </div>
+        <div id="password-box" hidden>
+          <label for="password">Password</label>
+          <input id="password" type="password" spellcheck="false" autocomplete="off">
+          <p class="muted">This zip is password-protected. The password is used for this run
+            only and is never saved.</p>
+        </div>
         <label class="check"><input id="replace" type="checkbox"> Replace files that are already there</label>
         <details id="more">
           <summary>More options</summary>
@@ -107,6 +113,13 @@
       <h1 id="headline" class="breakable" role="status"></h1>
       <p id="result-text" class="muted breakable"></p>
       <ul id="notes" class="notes" hidden></ul>
+      <form id="password-form" hidden>
+        <label for="retry-password">Password</label>
+        <div class="row">
+          <input id="retry-password" type="password" spellcheck="false" autocomplete="off">
+          <button type="submit" class="primary">Try again</button>
+        </div>
+      </form>
       <form id="retry-form" hidden>
         <label for="retry-link">New link, if the old one has expired</label>
         <div class="row">

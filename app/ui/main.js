@@ -87,12 +87,17 @@ function problem(failure) {
 
 // ---- choosing what to open ----
 
+// The password of the run, in memory only: it is never stored anywhere.
+let secret = "";
+
 async function look(text) {
   if (busy) return;
   const mine = ++asked;
   input = text.trim();
   $("source").value = input;
   found = null;
+  secret = "";
+  $("password").value = "";
   if (!input) { home(); return; }
   show("looking");
   try {
@@ -151,6 +156,7 @@ function chosen() {
   // The end of a long path is the part that matters.
   requestAnimationFrame(() => { $("dest").scrollLeft = $("dest").scrollWidth; });
   $("go").textContent = buttonLabel();
+  $("password-box").hidden = !(found.encrypted && action() === "extract");
   $("dest-label").textContent = action() === "download" ? "Save as"
     : found.kind === "folder" ? "Extract into" : "Save to";
 }
@@ -196,10 +202,10 @@ function unfinishedRow(item) {
   form.append(link, go);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (link.value.trim()) start(resumeJob(item, link.value.trim()));
+    if (link.value.trim()) start(resumeJob(item, link.value.trim()), "");
   });
 
-  what.append(text, button("Resume", () => start(resumeJob(item, item.input))));
+  what.append(text, button("Resume", () => start(resumeJob(item, item.input), "")));
   if (isLink(item.input)) {
     what.append(button("New link", () => { form.hidden = !form.hidden; link.focus(); }));
   }
@@ -345,8 +351,9 @@ function progress(p) {
   $("recent").hidden = false;
 }
 
-async function start(next) {
+async function start(next, password) {
   if (busy) return;
+  if (password !== undefined) secret = password;
   job = next;
   ++asked;
   $("source").value = job.input;
@@ -364,7 +371,7 @@ async function start(next) {
   if (!zip.frame) zip.frame = requestAnimationFrame(animate);
   $("stop").focus();
   try {
-    const done = await invoke("start", { job: { ...job, ...options() } });
+    const done = await invoke("start", { job: { ...job, ...options(), password: secret || null } });
     lock(false);
     finished(done.headline, done.folder, done.notes, null);
   } catch (failure) {
@@ -397,8 +404,11 @@ function finished(headline, text, notes, failure) {
   $("retry").hidden = !again;
   $("retry-form").hidden = !(again && isLink(job.input));
   $("retry-link").value = "";
+  const asks = !!failure && failure.password;
+  $("password-form").hidden = !asks;
+  $("retry-password").value = "";
   show("result");
-  (!failure ? $("open") : again ? $("retry") : $("again")).focus();
+  (!failure ? $("open") : asks ? $("retry-password") : again ? $("retry") : $("again")).focus();
 }
 
 async function useNewLink() {
@@ -450,7 +460,8 @@ $("change").addEventListener("click", async () => {
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!busy && found) {
-    start({ input, action: action(), dest: $("dest").value, replace: $("replace").checked });
+    start({ input, action: action(), dest: $("dest").value, replace: $("replace").checked },
+      $("password").value);
   }
 });
 $("pause").addEventListener("click", () => {
@@ -458,6 +469,10 @@ $("pause").addEventListener("click", () => {
 });
 $("use-link").addEventListener("click", useNewLink);
 $("new-link").addEventListener("keydown", (e) => { if (e.key === "Enter") useNewLink(); });
+$("password-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  start({ ...job, resume: true }, $("retry-password").value);
+});
 $("retry").addEventListener("click", () => start(resumeJob(job, job.input)));
 $("retry-form").addEventListener("submit", (e) => {
   e.preventDefault();

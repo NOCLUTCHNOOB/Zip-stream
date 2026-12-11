@@ -76,6 +76,7 @@ fn opts(dest: &Path, cfg: Config, progress: Arc<dyn ProgressSink>) -> ExtractOpt
         cancel: CancellationToken::new(),
         journal: None,
         check_space: false,
+        password: None,
     }
 }
 

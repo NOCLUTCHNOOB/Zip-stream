@@ -185,6 +185,32 @@ pub(crate) fn kept_inside_file(dest: &Path) -> Option<crate::explain::Kept> {
 }
 
 #[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn a_password_is_never_written_to_the_list() {
+        let job: Job = serde_json::from_str(
+            r#"{"input":"http://h/a.zip","action":"extract","dest":"/d","replace":false,
+                "password":"hunter2-the-password"}"#,
+        )
+        .unwrap();
+        assert!(
+            !format!("{job:?}").contains("hunter2"),
+            "Debug must hide it"
+        );
+        let saved = serde_json::to_string(&Unfinished::of(&job)).unwrap();
+        assert!(!saved.contains("hunter2"), "{saved}");
+        assert!(!saved.contains("password"), "{saved}");
+        let dir = tempfile::tempdir().unwrap();
+        let list = Saved::new(dir.path().join("unfinished.json"));
+        list.put(Unfinished::of(&job));
+        let on_disk = std::fs::read_to_string(dir.path().join("unfinished.json")).unwrap();
+        assert!(!on_disk.contains("hunter2"), "{on_disk}");
+    }
+}
+
+#[cfg(test)]
 mod kept_tests {
     use super::kept_inside_file;
 

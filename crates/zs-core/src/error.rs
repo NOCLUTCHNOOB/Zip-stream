@@ -21,6 +21,11 @@ pub enum Error {
     UnsafePath(String),
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
+    /// The archive has protected files and no password was given.
+    #[error("a password is needed")]
+    PasswordRequired,
+    #[error("wrong password")]
+    WrongPassword,
     #[error("crc mismatch: {path}")]
     CrcMismatch { path: String },
     #[error("io: {0}")]

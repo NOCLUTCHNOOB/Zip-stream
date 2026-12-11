@@ -9,8 +9,8 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zs_core::{
-    ByteRange, ByteStream, Config, Error, ProgressEvent, ProgressSink, RangeSource, Result,
-    SourceIdentity,
+    ByteRange, ByteStream, Config, Error, Password, ProgressEvent, ProgressSink, RangeSource,
+    Result, SourceIdentity,
 };
 use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
 use zs_sink::{
@@ -33,6 +33,8 @@ pub struct ExtractOptions {
     pub journal: Option<JournalOptions>,
     /// Refuse to start when the remaining bytes do not fit on the disk.
     pub check_space: bool,
+    /// For protected entries. Never written anywhere.
+    pub password: Option<Password>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -267,6 +269,7 @@ pub async fn extract_zip(
         uncompressed: plan.total_uncompressed,
     });
     let rels = validate(&plan, &opts)?;
+    crate::crypt::check_early(src.as_ref(), &plan, opts.password.as_ref()).await?;
 
     // Resume: decide what is already done before touching the destination.
     let jdir = opts.dest.join(JOURNAL_DIR);
@@ -431,6 +434,7 @@ pub async fn extract_zip(
     let starts = Arc::new(starts);
     let every = opts.cfg.checkpoint_every;
     let cache = Arc::new(continuing::CachePool::new(opts.cfg.extra_space));
+    let password = opts.password.clone();
     let mem = memory_plan(&opts.cfg, units.len());
     let abort = abort_limit().map(|n| (Arc::new(AtomicU64::new(0)), n));
     let mut first_err: Option<Error> = None;
@@ -485,6 +489,7 @@ pub async fn extract_zip(
         let continuable = continuable.clone();
         let starts = starts.clone();
         let cache = cache.clone();
+        let password = password.clone();
         set.spawn(async move {
             let fetched = unit.range.len();
             let counted = Arc::new(AtomicU64::new(0));
@@ -499,6 +504,7 @@ pub async fn extract_zip(
                     starts: &starts,
                     checkpoint_every: every,
                     cache: &cache,
+                    password: password.as_ref(),
                     abort_after: abort.as_ref().map(|(c, n)| (c.as_ref(), *n)),
                 };
                 // Bytes are reported as they are read, not when the whole unit ends.
@@ -593,6 +599,7 @@ mod tests {
             cancel: CancellationToken::new(),
             journal: None,
             check_space: false,
+            password: None,
         }
     }
 

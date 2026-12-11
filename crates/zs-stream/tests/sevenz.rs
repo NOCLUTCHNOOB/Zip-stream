@@ -84,6 +84,7 @@ async fn extract_with(bytes: Vec<u8>, cfg: Config) -> Out {
         cancel: CancellationToken::new(),
         journal: None,
         check_space: false,
+        password: None,
     };
     let src: Arc<dyn RangeSource> = counting.clone();
     let result = extract_sevenz(src, opts).await;
