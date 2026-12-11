@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.9 (2026-12-11)
+
+- **A pop-up when a run ends.** When a download or extraction finishes (or fails) while the
+  ZipStream window is not in front, Windows shows a notification, for example "Done: Extracted
+  143 files". Nothing is shown if you are looking at the window, or pressed Stop. It is
+  best effort: if the system refuses the pop-up, nothing else changes. The taskbar still
+  flashes when a link has expired.
+
 ## 0.2.8 (2026-12-11)
 
 - **Password-protected zips.** ZipStream now opens zips protected with the old zip password

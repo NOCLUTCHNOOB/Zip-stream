@@ -318,3 +318,12 @@ with "already exists"; `--restart` gets past it.
   the commands). A zip with an AES password containing non-ASCII letters could not be made with
   7-Zip (it refuses them), so only ZipCrypto covers that case.
 
+## Done notification (0.2.9, 2026-12-11)
+
+- `tauri-plugin-notification` (Rust side only: no page permission is needed, the page cannot
+  pop anything up). `notify_finished` in `app/src/main.rs` runs when a run ends: nothing if the
+  window has focus or the user pressed Stop; "Done" / "Done, with problems" with the
+  headline, or "Couldn't finish" with the failure message (already scrubbed of link secrets).
+  Errors from showing it are ignored. Not seen on Windows or Linux by hand: this sandbox has no
+  notification service, so only that it builds and does not break a run is tested.
+

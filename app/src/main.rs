@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use zs_app::{
     Action, CancellationToken, Done, Failure, Found, Job, Kind, Progress, Saved, Unfinished,
@@ -64,6 +65,25 @@ fn call_attention(app: &AppHandle, needed: bool) {
     let _ = window.request_user_attention(needed.then_some(UserAttentionType::Critical));
 }
 
+/// A pop-up for a run that ended while the window was not in front, so the user need not
+/// watch it. Nothing when they pressed Stop, or are looking at the window already.
+fn notify_finished(app: &AppHandle, result: &Result<Done, Failure>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_focused().unwrap_or(true) {
+        return;
+    }
+    let (title, body) = match result {
+        Ok(done) if done.complete => ("Done", done.headline.clone()),
+        Ok(done) => ("Done, with problems", done.headline.clone()),
+        Err(failure) if failure.stopped => return,
+        Err(failure) => ("Couldn't finish", failure.message.clone()),
+    };
+    // Best effort: a refused pop-up must never turn a finished run into an error.
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 #[tauri::command]
 async fn start(app: AppHandle, state: State<'_, App>, job: Job) -> Result<Done, Failure> {
     let cancel = CancellationToken::new();
@@ -100,6 +120,7 @@ async fn start(app: AppHandle, state: State<'_, App>, job: Job) -> Result<Done, 
         .unwrap_or_else(|_| Err(Failure::plain("ZipStream hit an internal error.")));
     ticker.abort();
     call_attention(&app, false);
+    notify_finished(&app, &result);
     let mut s = state.lock();
     s.running = None;
     s.result = result.as_ref().ok().map(|done| done.folder.clone());
@@ -201,6 +222,7 @@ fn main() {
     let started = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(App::default())
         .invoke_handler(tauri::generate_handler![
             look,
