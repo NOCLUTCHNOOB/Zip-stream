@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (2026-12-11)
+
+- **A queue.** "Add to queue" next to the start button puts the link, what to do with it and
+  its options (and password, if it needs one) on a list on the start screen. Items can be moved
+  up and down, removed, and put back after a failure or a stop ("Retry", which carries on from
+  what was saved). "Start queue" runs the waiting items one after another, then shows a
+  summary of what finished and what failed. A failed item does not stop the ones after it;
+  Stop does, and leaves the rest waiting. The pop-up from 0.2.9 appears for each item when the
+  window is in the background.
+- The queue is kept in memory only. If you close ZipStream, items that were still waiting are
+  gone; the one that was running is under *Unfinished* as before.
+
 ## 0.2.9 (2026-12-11)
 
 - **A pop-up when a run ends.** When a download or extraction finishes (or fails) while the

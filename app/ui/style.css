@@ -169,12 +169,12 @@ fieldset {
 #link-panel { margin-top: 12px; }
 #retry-form { margin-top: 16px; }
 
-#unfinished-list { margin: 0; padding: 0; list-style: none; }
-#unfinished-list li { padding: 10px 0; border-top: 1px solid var(--line); }
-#unfinished-list .what { display: flex; align-items: center; gap: 8px; }
-#unfinished-list .text { flex: 1; min-width: 0; }
-#unfinished-list .text div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#unfinished-list form { margin-top: 8px; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li { padding: 10px 0; border-top: 1px solid var(--line); }
+.rows .what { display: flex; align-items: center; gap: 8px; }
+.rows .text { flex: 1; min-width: 0; }
+.rows .text div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rows form { margin-top: 8px; }
 #recent li:first-child { color: var(--ink); }
 
 .notes li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -201,3 +201,6 @@ fieldset {
 
 #password-box { margin: 14px 0; }
 #password-box input, #password-form input { width: 100%; box-sizing: border-box; }
+
+#queue { margin-bottom: 22px; }
+.rows .state { font-size: 13px; }

@@ -21,6 +21,12 @@ Open **ZipStream** from the Start Menu. Paste a download link, or drop a file or
 window. It offers what makes sense: **Download and extract**, **Download only**, or **Extract**.
 
 - **Pause / Resume** carries on from the exact point while the app stays open.
+- **Queue.** Click **Add to queue** instead of starting, paste the next link, and so on. The
+  *Queue* list on the start screen shows what waits; reorder or remove items, then **Start
+  queue** runs them one after another and ends with a summary of what finished and what
+  failed. Stop ends the run and leaves the rest waiting. The queue lives in memory only: closing
+  ZipStream forgets what was still waiting (the one that was running is under *Unfinished*).
+  Passwords are kept only while an item waits and are dropped once it is done.
 - **Link expired?** The app waits and tells you. Copy a fresh link for the same file, paste it
   and it continues. The new file is compared with what you already have; a different file is
   refused. The comparison samples pieces, it does not re-download everything.

@@ -7,6 +7,7 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 const views = ["empty", "looking", "problem", "found", "running", "result"];
 
+const queue = createQueue();   // links added to run one after another (queue.js)
 let found = null;    // what the last look returned
 let input = "";      // what it was asked about
 let asked = 0;       // to drop answers to older questions
@@ -224,6 +225,7 @@ async function home() {
   found = null;
   $("source").value = "";
   show("empty");
+  renderQueue();
   const items = await invoke("unfinished");
   if (mine !== asked) return;
   $("unfinished-list").replaceChildren(...items.map(unfinishedRow));
@@ -351,9 +353,8 @@ function progress(p) {
   $("recent").hidden = false;
 }
 
-async function start(next, password) {
-  if (busy) return;
-  if (password !== undefined) secret = password;
+// Sets the window up for a run.
+function begin(next) {
   job = next;
   ++asked;
   $("source").value = job.input;
@@ -370,29 +371,127 @@ async function start(next, password) {
   show("running");
   if (!zip.frame) zip.frame = requestAnimationFrame(animate);
   $("stop").focus();
+}
+
+// Runs it and says how it went: { done } or { failure }.
+async function execute(payload) {
   try {
-    const done = await invoke("start", { job: { ...job, ...options(), password: secret || null } });
-    lock(false);
-    finished(done.headline, done.folder, done.notes, null);
+    return { done: await invoke("start", { job: payload }) };
   } catch (failure) {
+    return { failure };
+  } finally {
     lock(false);
-    const message = failure.message || String(failure);
-    if (failure.stopped) {
-      const text = !failure.can_resume
-        ? "Starting it again begins from the start for this kind of file."
-        : job.action === "download"
-          ? "Resume carries on from where it stopped, also after closing ZipStream."
-          : failure.kept && failure.kept.saved
-            ? `Finished files are kept. ${failure.kept.name} is saved up to ${bytes(failure.kept.bytes)} and continues from there.`
-            : failure.kept
-              ? `Finished files are kept. ${failure.kept.name} was only ${bytes(failure.kept.bytes)} in, and a position is saved every 16 MB, so it starts again. Let it run longer before stopping.`
-              : "Finished files are kept. The file that was in progress starts again. (A big file inside a zip continues from a position saved every 16 MB; a Zstandard one also needs all its downloaded data to fit in the extra disk space setting.)";
-      finished("Stopped", text, [], failure);
+  }
+}
+
+async function start(next, password) {
+  if (busy) return;
+  if (password !== undefined) secret = password;
+  begin(next);
+  report(await execute({ ...job, ...options(), password: secret || null }));
+}
+
+function report({ done, failure }) {
+  if (done) {
+    finished(done.headline, done.folder, done.notes, null);
+    return;
+  }
+  const message = failure.message || String(failure);
+  if (failure.stopped) {
+    const text = !failure.can_resume
+      ? "Starting it again begins from the start for this kind of file."
+      : job.action === "download"
+        ? "Resume carries on from where it stopped, also after closing ZipStream."
+        : failure.kept && failure.kept.saved
+          ? `Finished files are kept. ${failure.kept.name} is saved up to ${bytes(failure.kept.bytes)} and continues from there.`
+          : failure.kept
+            ? `Finished files are kept. ${failure.kept.name} was only ${bytes(failure.kept.bytes)} in, and a position is saved every 16 MB, so it starts again. Let it run longer before stopping.`
+            : "Finished files are kept. The file that was in progress starts again. (A big file inside a zip continues from a position saved every 16 MB; a Zstandard one also needs all its downloaded data to fit in the extra disk space setting.)";
+    finished("Stopped", text, [], failure);
+  } else {
+    const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";
+    finished(message, detail, [], failure);
+  }
+}
+
+// ---- the queue ----
+
+function queueRow(item) {
+  const li = document.createElement("li");
+  const what = document.createElement("div");
+  what.className = "what";
+  const text = document.createElement("div");
+  text.className = "text";
+  const name = document.createElement("div");
+  name.textContent = item.label;
+  name.title = item.label;
+  const state = document.createElement("div");
+  state.className = "muted state";
+  state.textContent = { waiting: "Waiting", running: "Running", stopped: "Stopped" }[item.state]
+    || item.message;
+  state.title = state.textContent;
+  text.append(name, state);
+  what.append(text);
+  const act = (label, fn) => {
+    const b = button(label, () => { fn(); renderQueue(); });
+    b.setAttribute("aria-label", `${label} ${item.label}`);
+    return b;
+  };
+  if (item.state === "waiting") {
+    what.append(act("Up", () => queue.move(item.id, -1)), act("Down", () => queue.move(item.id, 1)));
+  }
+  if (item.state === "failed" || item.state === "stopped") {
+    what.append(act("Retry", () => queue.retry(item.id)));
+  }
+  if (item.state !== "running") what.append(act("Remove", () => queue.remove(item.id)));
+  li.append(what);
+  return li;
+}
+
+function renderQueue() {
+  $("queue").hidden = !queue.has();
+  $("queue-list").replaceChildren(...queue.items().map(queueRow));
+  $("queue-start").hidden = !queue.nextWaiting();
+}
+
+async function runQueue() {
+  if (busy || !queue.nextWaiting()) return;
+  const total = queue.waiting();
+  const lines = [];
+  let ran = 0;
+  let stopped = false;
+  for (let item = queue.nextWaiting(); item && !stopped; item = queue.nextWaiting()) {
+    ran += 1;
+    queue.setState(item.id, "running");
+    begin(item.job);
+    $("running-queue").textContent = `Queue: ${ran} of ${total}`;
+    $("running-queue").hidden = false;
+    const out = await execute({ ...item.job, password: item.password || null });
+    if (out.done) {
+      queue.setState(item.id, "done", out.done.headline);
+      lines.push(`${item.label}: ${out.done.headline}`);
+    } else if (out.failure.stopped) {
+      queue.setState(item.id, "stopped");
+      lines.push(`${item.label}: stopped`);
+      stopped = true;
     } else {
-      const detail = failure.detail && !message.includes(failure.detail) ? failure.detail : "";
-      finished(message, detail, [], failure);
+      const message = out.failure.message || String(out.failure);
+      queue.setState(item.id, "failed", message);
+      lines.push(`${item.label}: ${message}`);
     }
   }
+  $("running-queue").hidden = true;
+  const failed = queue.items().filter((i) => i.state === "failed").length;
+  const left = queue.waiting();
+  if (stopped) {
+    finished("Stopped", left ? `${plural(left, "item is", "items are")} still waiting in the queue.` : "", lines, null);
+  } else {
+    const done = lines.length - failed;
+    finished(failed ? `Queue finished: ${done} done, ${failed} failed`
+      : `Queue finished: ${plural(done, "item", "items")} done`, "", lines, null);
+  }
+  $("open").hidden = true;
+  $("again").focus();
 }
 
 function finished(headline, text, notes, failure) {
@@ -464,6 +563,15 @@ $("form").addEventListener("submit", (e) => {
       $("password").value);
   }
 });
+$("queue-add").addEventListener("click", () => {
+  if (busy || !found) return;
+  const password = found.encrypted && action() === "extract" ? $("password").value : "";
+  queue.add({ input, action: action(), dest: $("dest").value,
+    replace: $("replace").checked, ...options() }, found.name, password);
+  home();
+});
+$("queue-start").addEventListener("click", runQueue);
+$("queue-clear").addEventListener("click", () => { queue.clearFinished(); renderQueue(); });
 $("pause").addEventListener("click", () => {
   invoke(state === "running" ? "pause" : "resume");
 });

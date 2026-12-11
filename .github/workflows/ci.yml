@@ -59,6 +59,8 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: app
       - run: node --check app/ui/main.js
+      - run: node --check app/ui/queue.js
+      - run: node app/ui/queue.test.js
   rar:
     # RAR needs the system libarchive; the default job above builds without it.
     strategy:

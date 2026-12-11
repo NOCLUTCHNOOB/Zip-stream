@@ -327,3 +327,21 @@ with "already exists"; `--restart` gets past it.
   Errors from showing it are ignored. Not seen on Windows or Linux by hand: this sandbox has no
   notification service, so only that it builds and does not break a run is tested.
 
+
+
+## Queue (0.3.0, 2026-12-11)
+
+- Decided with the owner (chosen from queue / 7z-RAR continue / 7z-RAR passwords / signing).
+- The queue is page logic only: `app/ui/queue.js` (a pure list: add, move, remove, retry,
+  clear finished; tested with `node app/ui/queue.test.js` in CI) and `runQueue` in `main.js`,
+  which runs each item through the same `start` command as a single run. No Rust change: one
+  run at a time already is the engine's rule, and every run is tracked under *Unfinished* as
+  before. Options are captured when the item is added, so changing "More options" later does
+  not change queued items.
+- Memory only, on purpose for now: persisting the list would need the same care as the
+  unfinished list for passwords (never saved). A password is kept in the item while it can
+  still run and dropped when it is done. Retry keeps it for a failed item.
+- A failed item does not stop the queue; Stop does. A stopped item is "Stopped" and can be
+  retried; waiting items stay waiting.
+- Tested by driving the real page script against a stubbed backend (add, reorder, remove,
+  run, a failure, Stop); not run on Windows by hand.

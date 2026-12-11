@@ -24,9 +24,17 @@
         <p>Or paste a download link above. ZipStream unpacks an archive while it downloads,
            so you only need room for the files inside it.</p>
       </div>
+      <div id="queue" hidden>
+        <h2>Queue</h2>
+        <ul id="queue-list" class="rows"></ul>
+        <div class="row buttons">
+          <button id="queue-start" type="button" class="primary">Start queue</button>
+          <button id="queue-clear" type="button">Clear finished</button>
+        </div>
+      </div>
       <div id="unfinished" hidden>
         <h2>Unfinished</h2>
-        <ul id="unfinished-list"></ul>
+        <ul id="unfinished-list" class="rows"></ul>
       </div>
     </section>
 
@@ -79,12 +87,16 @@
             file in a zip keeps its downloaded data here, if all of it fits. 0 keeps nothing,
             and that file starts again.</p>
         </details>
-        <button id="go" type="submit" class="primary"></button>
+        <div class="row buttons">
+          <button id="go" type="submit" class="primary"></button>
+          <button id="queue-add" type="button">Add to queue</button>
+        </div>
       </form>
     </section>
 
     <section id="running" class="view" hidden>
       <h1 id="running-title" class="breakable"></h1>
+      <p id="running-queue" class="muted" hidden></p>
       <p id="running-archive" class="muted breakable" hidden></p>
       <div id="zip" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100">
         <canvas id="zip-canvas" aria-hidden="true"></canvas>
@@ -135,6 +147,7 @@
     </section>
   </main>
 
+  <script src="queue.js"></script>
   <script src="main.js"></script>
 </body>
 </html>
