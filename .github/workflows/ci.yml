@@ -100,6 +100,17 @@ jobs:
           xxd tests/fixtures/rar4_stored.rar | head -3
           locale; ls /usr/share/locale | grep -i utf || true
       - run: cargo test -p zs-stream -p zs-engine -p zs-cli --features zs-stream/rar,zs-engine/rar,zs-cli/rar --no-fail-fast
+  fuzz:
+    # The fuzz targets are their own workspace and no other job builds them.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo check --locked
+        working-directory: fuzz
   msrv:
     # The declared rust-version in Cargo.toml must keep building.
     runs-on: ubuntu-latest

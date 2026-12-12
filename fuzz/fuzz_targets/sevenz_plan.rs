@@ -22,6 +22,6 @@ fuzz_target!(|data: &[u8]| {
     let cfg = Config { max_entries: 10_000, ..Config::default() };
     // `spawn_blocking` must run inside the runtime, so build the future inside `block_on`.
     let _ = rt.block_on(async move {
-        tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg)).await
+        tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg, None)).await
     });
 });
