@@ -390,3 +390,13 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-12 | 3 | A missing password is found while planning (header or a folder with the AES coder), before any data is fetched. A wrong one cannot be known earlier: with AES a wrong key gives garbage, so in an encrypted folder any decode error or CRC mismatch is reported as `WrongPassword` | Same ambiguity as 7-Zip's "Data error in encrypted file. Wrong password?"; the other choice would be calling every damaged encrypted archive "damaged" |
 | 2026-12-12 | 4 | Looking at a 7z link reads its header once (`zs_stream::sevenz::needs_password`) so the window shows the Password box up front | The retry prompt after a failure still works for everything else (RAR, odd cases) |
 
+## RAR in the Windows release (0.3.5)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-12 | 1 | The Windows installer (app and `zipstream.exe`) is built with `--features rar`; libarchive comes from vcpkg `libarchive[core]:x64-windows-static-md` (static libraries, dynamic C runtime) and is linked in by compress-tools' own MSVC path | One download that opens RAR with nothing to install |
+| 2026-12-12 | 2 | Linux and macOS release tarballs stay without RAR | Dynamic linking would make the program fail to start where libarchive is missing, and static linking its dependencies there is its own project. Build from source with the feature |
+| 2026-12-12 | 3 | `installer/vcpkg-libarchive.ps1` installs it and copies the libarchive and zlib licence texts to `installer/third-party` (ignored by git), which the installer ships under `licenses` | libarchive is BSD-licensed: binary downloads must carry its notice |
+| 2026-12-12 | 4 | CI gained a Windows leg for the `rar` job (clippy and the RAR tests), and the installer job builds with RAR and extracts a RAR with the *installed* program (`verify.ps1`) | The released file is the one that is tested |
+| 2026-12-12 | 5 | The libarchive version is whatever vcpkg has on the build machine (3.8.9 when this was written); it is not pinned | A pin would also pin its security fixes. If vcpkg moves to 3.8.10 or later, large RAR4 archives read through a forward-only stream stop working (see the 3.8.10 note above); the Windows RAR tests would show that |
+

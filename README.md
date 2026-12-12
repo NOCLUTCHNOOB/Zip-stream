@@ -88,7 +88,11 @@ xz support uses `liblzma`, which compiles bundled C sources: a C compiler is req
 
 ### RAR support (optional)
 
-RAR (v4 and v5) is behind the cargo feature `rar`, so the default build has no extra C
+**The Windows installer includes RAR support** (libarchive is linked into the program; there is
+nothing to install, and its licence is in the `licenses` folder). The Linux and macOS downloads do
+not: there the program would need the system libarchive just to start, so RAR is a build option.
+
+RAR (v4 and v5) is behind the cargo feature `rar`, so a default build has no extra C
 dependency:
 
 ```
@@ -105,7 +109,8 @@ feature, `zipstream extract` of a RAR prints
 
 Supported RAR input: stored and compressed RAR4/RAR5, solid RAR5, unicode names, read as one
 sequential stream (ordered parallel block fetching on servers with ranges, no entry
-parallelism and no resume). Symlinks, hard links and file copies are skipped with a warning.
+parallelism; an interrupted run keeps its finished files but reads the archive again from its
+start). Symlinks, hard links and file copies are skipped with a warning.
 Encrypted and multi-volume RAR archives are refused (libarchive cannot decrypt RAR). See `docs/SECURITY.md` for the C-library risk.
 
 Passwords: a zip protected with a password (ZipCrypto, or WinZip AES-128/192/256) or a 7z protected

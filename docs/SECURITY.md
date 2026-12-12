@@ -17,7 +17,10 @@ catch that. Things to know and do:
   fixes (out-of-bounds reads and writes, infinite loops, use-after-free). Check
   <https://github.com/libarchive/libarchive/security/advisories> and your distribution's
   advisories whenever you update, and prefer a current release (the build machine's version
-  is the one that matters). `zipstream` does not bundle libarchive.
+  is the one that matters). A source build does not bundle libarchive. **The Windows
+  installer does:** it contains libarchive as it was in vcpkg when that release was built
+  (3.8.9 for 0.3.5), so a libarchive fix reaches Windows users only with a new ZipStream
+  release. A crash inside libarchive ends the whole program, including the window.
 - Observed in testing: libarchive 3.7.2 **crashes (SIGSEGV)** on RAR4 archives with
   non-ASCII names when the process locale is the plain `C` locale. `zipstream` therefore
   selects `C.UTF-8` for `LC_CTYPE` before it starts (`zs_stream::rar::ensure_utf8_locale`,

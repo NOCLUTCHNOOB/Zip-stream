@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.5 (2026-12-12)
+
+- **RAR is built into the Windows installer.** The program and the window open RAR4 and RAR5
+  archives without installing anything: libarchive (3.8.9) is linked in statically. The
+  installer checks this by extracting a RAR archive with the installed program, and ships the
+  libarchive and zlib licences in the `licenses` folder.
+  - The Linux and macOS downloads stay without RAR: they would need the system libarchive just
+    to start. Build with `--features rar` there.
+  - Same limits as before: no passwords for RAR (libarchive cannot decrypt it), no
+    multi-volume archives, a stopped run keeps its finished files but reads the archive again
+    from its start.
+  - A libarchive fix reaches Windows users with the next ZipStream release.
+
 ## 0.3.4 (2026-12-12)
 
 - **Passwords for 7z.** An AES-256 protected 7z extracts when you give the password, also when
