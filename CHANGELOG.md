@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (2026-12-12)
+
+- **Fix: the pop-up notification from 0.2.9 never appeared on Windows.** Windows only shows
+  notifications from a program registered under a notification name, and the installer did not
+  register one. The installer now gives the Start Menu and desktop shortcuts that name and also
+  registers it for your user (removed again on uninstall). Install 0.3.1 over the old version
+  (no need to uninstall first). The installer test now checks that it is registered.
+- If it still does not show: check that Windows notifications are on (Settings, System,
+  Notifications) and that "Do not disturb" / Focus assist is off. ZipStream shows nothing while
+  its own window is in front, or after you pressed Stop.
+
 ## 0.3.0 (2026-12-11)
 
 - **A queue.** "Add to queue" next to the start button puts the link, what to do with it and

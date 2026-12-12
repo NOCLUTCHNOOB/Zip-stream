@@ -24,6 +24,14 @@ if (-not (Test-Path $shortcut)) { throw 'Start Menu shortcut missing' }
 $appShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ZipStream\ZipStream.lnk'
 if (-not (Test-Path $appShortcut)) { throw 'Start Menu shortcut for the app missing' }
 
+# Pop-up notifications are shown under this name; Windows drops them if it is not registered.
+$aumid = 'HKCU:\Software\Classes\AppUserModelId\io.github.noclutchnoob.zipstream'
+if ((Get-ItemProperty -Path $aumid -Name DisplayName -ErrorAction SilentlyContinue).DisplayName -ne 'ZipStream') {
+    throw 'notification name is not registered'
+}
+$conf = (Get-Content (Join-Path $PSScriptRoot '..\app\tauri.conf.json') -Raw | ConvertFrom-Json).identifier
+if ($conf -ne 'io.github.noclutchnoob.zipstream') { throw "tauri.conf.json identifier is '$conf', the installer registers another name" }
+
 Write-Host "== the window starts and stays up"
 $app = Start-Process (Join-Path $dir 'ZipStreamApp.exe') -PassThru
 Start-Sleep -Seconds 8
@@ -47,6 +55,7 @@ foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe') {
     if (Test-Path (Join-Path $dir $f)) { throw "$f still present after uninstall" }
 }
 if (Test-Path $appShortcut) { throw 'app shortcut not removed' }
+if (Test-Path $aumid) { throw 'notification name not removed by uninstall' }
 if ((Get-UserPath) -like "*$dir*") { throw 'PATH entry not removed by uninstall' }
 if (Test-Path $shortcut) { throw 'Start Menu shortcut not removed' }
 Write-Host 'installer OK'

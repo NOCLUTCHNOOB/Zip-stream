@@ -345,3 +345,10 @@ with "already exists"; `--restart` gets past it.
   retried; waiting items stay waiting.
 - Tested by driving the real page script against a stubbed backend (add, reorder, remove,
   run, a failure, Stop); not run on Windows by hand.
+
+- Fix in 0.3.1: on Windows the plugin shows the toast under the app's `identifier` as its
+  AppUserModelID, and Windows drops toasts whose ID is not registered. The Inno script now sets
+  `AppUserModelID` on the Start Menu and desktop shortcuts and writes
+  `HKCU\Software\Classes\AppUserModelId\<identifier>` (DisplayName), removed on uninstall.
+  `installer/verify.ps1` checks the key and that `tauri.conf.json` still has the same
+  identifier. Cause found by reading the plugin source, not by seeing a toast on a desktop.

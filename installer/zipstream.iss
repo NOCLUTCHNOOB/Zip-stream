@@ -10,6 +10,9 @@
 #endif
 #define MyAppName "ZipStream"
 #define MyAppURL "https://github.com/NOCLUTCHNOOB/Zip-stream"
+; Must equal "identifier" in app\tauri.conf.json: the program shows its pop-up notifications
+; under this name, and Windows drops toasts from a name it does not know.
+#define MyAppUserModelId "io.github.noclutchnoob.zipstream"
 
 [Setup]
 ; Never change AppId: Windows uses it to recognise an earlier install and upgrade it in place.
@@ -59,8 +62,10 @@ Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}\ZipStream"; Filename: "{app}\ZipStreamApp.exe"; Comment: "Download and extract archives"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\ZipStreamApp.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}\ZipStream"; Filename: "{app}\ZipStreamApp.exe"; Comment: "Download and extract archives"; \
+  AppUserModelID: "{#MyAppUserModelId}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\ZipStreamApp.exe"; Tasks: desktopicon; \
+  AppUserModelID: "{#MyAppUserModelId}"
 ; The command-line program: this shortcut opens PowerShell with the install folder on PATH
 ; and the help text showing.
 Name: "{autoprograms}\{#MyAppName}\ZipStream terminal"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
@@ -68,6 +73,12 @@ Name: "{autoprograms}\{#MyAppName}\ZipStream terminal"; Filename: "{sys}\Windows
   WorkingDir: "{userdocs}"; Comment: "Open a terminal with ZipStream ready to use"; Tasks: startmenu
 Name: "{autoprograms}\{#MyAppName}\Read me"; Filename: "{app}\README.md"; Tasks: startmenu
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"; Tasks: startmenu
+
+[Registry]
+; Registers the notification name for this user, so the pop-up shows even if the Start Menu
+; shortcut is missing or was made by hand. Removed again on uninstall.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppUserModelId}"; ValueType: string; \
+  ValueName: "DisplayName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\ZipStreamApp.exe"; Description: "Open ZipStream"; Flags: nowait postinstall skipifsilent
