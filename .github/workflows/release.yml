@@ -24,7 +24,16 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # RAR is built into the Windows download only: there libarchive is linked in statically.
+      # The Linux and macOS programs would need the system libarchive just to start.
+      - name: Install libarchive (Windows, linked in statically)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./installer/vcpkg-libarchive.ps1
       - run: cargo build --release -p zs-cli --locked
+        if: runner.os != 'Windows'
+      - run: cargo build --release -p zs-cli --locked --features rar
+        if: runner.os == 'Windows'
       # macOS and Linux: a tarball is the normal download there.
       - name: Package (macOS, Linux)
         if: runner.os != 'Windows'
@@ -43,7 +52,7 @@ jobs:
       - name: Build the app
         if: runner.os == 'Windows'
         working-directory: app
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features rar
       - name: Build the setup wizard
         if: runner.os == 'Windows'
         shell: pwsh

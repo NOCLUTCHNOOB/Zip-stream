@@ -1,5 +1,6 @@
 # Builds the Windows setup wizard. Run from the repository root after
-# `cargo build --release -p zs-cli --locked` and, in app/, `cargo build --release --locked`.
+# `cargo build --release -p zs-cli --locked --features rar` and, in app/,
+# `cargo build --release --locked --features rar` (see installer/vcpkg-libarchive.ps1 for libarchive).
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
 

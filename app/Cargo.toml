@@ -15,6 +15,10 @@ publish = false
 name = "ZipStreamApp"
 path = "src/main.rs"
 
+[features]
+# RAR support. The Windows installer is built with it (libarchive linked in statically).
+rar = ["zs-app/rar"]
+
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
 

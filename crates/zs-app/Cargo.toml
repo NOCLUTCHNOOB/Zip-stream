@@ -8,6 +8,10 @@ publish.workspace = true
 
 # What the window does, without the window: no UI toolkit here, so it is tested everywhere.
 
+[features]
+# RAR support (needs libarchive, see docs/SECURITY.md).
+rar = ["zs-engine/rar"]
+
 [dependencies]
 zs-engine.workspace = true
 tokio = { workspace = true, features = ["time", "macros"] }

@@ -12,12 +12,20 @@ Write-Host "== install"
 $p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath,startmenu /LOG=`"$env:RUNNER_TEMP\setup.log`"" -Wait -PassThru
 if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exit code $($p.ExitCode)" }
 
-foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe') {
+foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe', 'licenses\libarchive-license.txt', 'licenses\zlib-license.txt') {
     if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
 }
 $v = & (Join-Path $dir 'zipstream.exe') --version
 Write-Host "installed binary says: $v"
 if ($v -notmatch '^zipstream \d+\.\d+\.\d+') { throw "unexpected --version output: '$v'" }
+Write-Host "== RAR support is built in"
+$rar = (Resolve-Path (Join-Path $PSScriptRoot '..\tests\fixtures\rar5_tree.rar')).Path
+$rarOut = Join-Path $env:RUNNER_TEMP 'rar-out'
+if (Test-Path $rarOut) { Remove-Item $rarOut -Recurse -Force }
+$log = & (Join-Path $dir 'zipstream.exe') extract $rar $rarOut 2>&1
+if ($LASTEXITCODE -ne 0) { throw "extracting a RAR archive failed with exit code ${LASTEXITCODE}: $log" }
+$leaf = (Get-Content (Join-Path $rarOut 'tree\branch1\leaf') -Raw).Trim()
+if ($leaf -ne 'Hello World') { throw "unexpected content from the RAR archive: '$leaf'" }
 if ((Get-UserPath) -notlike "*$dir*") { throw 'install folder is not on the user PATH' }
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ZipStream\ZipStream terminal.lnk'
 if (-not (Test-Path $shortcut)) { throw 'Start Menu shortcut missing' }

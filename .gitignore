@@ -3,3 +3,4 @@
 .zipstream/
 app/target/
 app/gen/
+installer/third-party/

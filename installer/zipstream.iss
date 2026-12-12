@@ -60,6 +60,8 @@ Source: "..\app\target\release\ZipStreamApp.exe"; DestDir: "{app}"; Flags: ignor
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+; libarchive (RAR support) and zlib are built in; their licences are copied here by vcpkg-libarchive.ps1.
+Source: "third-party\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\ZipStream"; Filename: "{app}\ZipStreamApp.exe"; Comment: "Download and extract archives"; \
