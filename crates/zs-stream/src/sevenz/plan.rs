@@ -30,6 +30,8 @@ pub enum Kind {
 
 #[derive(Clone, Debug)]
 pub struct FileEntry {
+    /// Position in the archive's file list: what the resume journal calls the entry.
+    pub index: usize,
     pub name: String,
     pub rel: RelPath,
     pub size: u64,
@@ -169,6 +171,19 @@ fn is_symlink(mode: Option<u32>) -> bool {
     mode.is_some_and(|m| m & 0o170000 == 0o120000)
 }
 
+/// CRC32 over every entry's name, size and checksum: changes whenever the archive's content
+/// does, so a journal is never applied to a different archive.
+pub fn plan_crc(archive: &Archive) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    for f in &archive.files {
+        h.update(f.name.as_bytes());
+        h.update(&[0, u8::from(f.is_directory)]);
+        h.update(&f.size.to_le_bytes());
+        h.update(&(if f.has_crc { f.crc as u32 } else { 0 }).to_le_bytes());
+    }
+    h.finalize()
+}
+
 pub fn build_plan(
     archive: Archive,
     total_len: u64,
@@ -273,6 +288,7 @@ pub fn build_plan(
             )));
         }
         let entry = FileEntry {
+            index: i,
             name: f.name.clone(),
             rel,
             size: f.size,

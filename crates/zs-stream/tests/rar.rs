@@ -91,6 +91,8 @@ fn run_bytes(bytes: Vec<u8>, cfg: Config) -> Out {
         progress: progress.as_ref(),
         max_entries: cfg.max_entries,
         total_len: Some(len),
+        mode: zs_sink::OpenMode::CreateNew,
+        earlier: None,
     };
     let result = extract_rar_blocking(std::io::Cursor::new(bytes), &mut ctx);
     let warnings = progress.0.lock().unwrap().clone();
@@ -319,6 +321,8 @@ fn an_existing_file_is_not_overwritten() {
         progress: &progress,
         max_entries: cfg.max_entries,
         total_len: Some(a.len() as u64),
+        mode: zs_sink::OpenMode::CreateNew,
+        earlier: None,
     };
     assert!(extract_rar_blocking(std::io::Cursor::new(a), &mut ctx).is_err());
     assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"mine");
@@ -468,4 +472,187 @@ async fn non_rar_containers_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let (r, _) = over_http(&s, "/x.rar", &tmp.path().join("out"), Config::default()).await;
     assert!(matches!(r, Err(Error::Unsupported(_))), "{r:?}");
+}
+
+// --- Continuing after an interrupted run -------------------------------------------------
+
+use zs_core::SourceIdentity;
+use zs_stream::earlier::{self, Earlier};
+use zs_zip::JournalOptions;
+
+fn opts_for(dest: &Path, jo: JournalOptions) -> ExtractOptions {
+    ExtractOptions {
+        cfg: Config::default(),
+        dest: dest.to_path_buf(),
+        sink: SinkOptions::default(),
+        progress: Arc::new(Collect::default()),
+        cancel: CancellationToken::new(),
+        journal: Some(jo),
+        check_space: false,
+        password: None,
+    }
+}
+
+/// One run over `bytes` (which may be cut short) of an archive that is `full_len` long.
+fn run_journal(bytes: &[u8], full_len: u64, dest: &Path, jo: JournalOptions) -> Result<RarReport> {
+    let opts = opts_for(dest, jo);
+    let id = SourceIdentity {
+        total_len: full_len,
+        etag: Some("\"one\"".into()),
+        last_modified: None,
+        accepts_ranges: true,
+    };
+    let header = earlier::header("rar", &id, 0, 0);
+    let mut earlier = Earlier::load(&opts, &header)?;
+    earlier.start(&opts, &header)?;
+    let owned = std::mem::take(&mut earlier.owned);
+    let root = DestRoot::new(dest, SinkOptions::default())
+        .unwrap()
+        .tracking(earlier.journal.as_ref(), owned);
+    let cfg = Config::default();
+    let mut meter = Meter::new(
+        &cfg,
+        Arc::new(std::sync::atomic::AtomicU64::new(bytes.len() as u64)),
+        CancellationToken::new(),
+        dest.to_path_buf(),
+        false,
+    );
+    let limits = LimitTracker::new(&cfg);
+    let progress = Collect::default();
+    let mut ctx = RarCtx {
+        root: &root,
+        meter: &mut meter,
+        limits: &limits,
+        progress: &progress,
+        max_entries: cfg.max_entries,
+        total_len: Some(bytes.len() as u64),
+        mode: earlier.mode,
+        earlier: Some(&earlier),
+    };
+    let r = extract_rar_blocking(std::io::Cursor::new(bytes.to_vec()), &mut ctx);
+    match &r {
+        Ok(_) => {
+            drop(root);
+            earlier.succeeded()?;
+        }
+        Err(_) => earlier.failed(),
+    }
+    r
+}
+
+fn resume_archive() -> (Vec<u8>, Vec<(&'static str, Vec<u8>)>) {
+    let files = vec![
+        ("a.bin", pseudo_random(1, 50_000)),
+        ("b.bin", pseudo_random(2, 60_000)),
+        ("d/c.bin", pseudo_random(3, 70_000)),
+        ("e.bin", pseudo_random(4, 80_000)),
+    ];
+    let items = [
+        RarItem::File("a.bin", &files[0].1),
+        RarItem::File("b.bin", &files[1].1),
+        RarItem::Dir("d"),
+        RarItem::File("d/c.bin", &files[2].1),
+        RarItem::File("e.bin", &files[3].1),
+    ];
+    (rar5_stored(&items), files)
+}
+
+#[test]
+fn a_rar_run_that_stopped_halfway_keeps_its_finished_files_and_the_next_run_skips_them() {
+    let (full, files) = resume_archive();
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let cut = full.len() * 6 / 10;
+    let first = run_journal(
+        &full[..cut],
+        full.len() as u64,
+        &dest,
+        JournalOptions::default(),
+    );
+    assert!(matches!(first, Err(Error::Corrupt(_))), "{first:?}");
+    assert!(dest.join(".zipstream").is_dir(), "the journal is kept");
+    assert!(dest.join("a.bin").is_file(), "a finished file is kept");
+    assert!(
+        !dest.join("e.bin").exists(),
+        "the unfinished one is not left behind"
+    );
+
+    // Same-size garbage in a finished file: a run that skipped it leaves it alone.
+    std::fs::write(dest.join("a.bin"), vec![b'X'; 50_000]).unwrap();
+    let second = run_journal(&full, full.len() as u64, &dest, JournalOptions::default()).unwrap();
+    assert_eq!(second.files, 4);
+    assert!(second.resumed_files >= 2, "{second:?}");
+    assert_eq!(
+        second.resumed_bytes + second.bytes_written,
+        files.iter().map(|(_, d)| d.len() as u64).sum::<u64>()
+    );
+    assert_eq!(
+        std::fs::read(dest.join("a.bin")).unwrap(),
+        vec![b'X'; 50_000]
+    );
+    for (name, data) in files.iter().skip(1) {
+        assert_eq!(&std::fs::read(dest.join(name)).unwrap(), data, "{name}");
+    }
+    assert!(
+        !dest.join(".zipstream").exists(),
+        "a clean finish removes the journal"
+    );
+}
+
+#[test]
+fn verify_rewrites_a_finished_file_that_changed_and_restart_rewrites_everything() {
+    let (full, files) = resume_archive();
+    for (restart, verify) in [(false, true), (true, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out");
+        let cut = full.len() * 6 / 10;
+        let _ = run_journal(
+            &full[..cut],
+            full.len() as u64,
+            &dest,
+            JournalOptions::default(),
+        );
+        std::fs::write(dest.join("a.bin"), vec![b'X'; 50_000]).unwrap();
+        let jo = JournalOptions {
+            verify,
+            restart,
+            ..JournalOptions::default()
+        };
+        let r = run_journal(&full, full.len() as u64, &dest, jo).unwrap();
+        assert_eq!(r.files, 4);
+        assert_eq!(
+            std::fs::read(dest.join("a.bin")).unwrap(),
+            files[0].1,
+            "restart={restart} verify={verify}"
+        );
+        if restart {
+            assert_eq!(r.resumed_files, 0);
+        } else {
+            assert!(
+                r.resumed_files >= 1,
+                "the files that were fine are still skipped"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_journal_from_a_different_archive_is_refused() {
+    let (full, _) = resume_archive();
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let cut = full.len() * 6 / 10;
+    let _ = run_journal(
+        &full[..cut],
+        full.len() as u64,
+        &dest,
+        JournalOptions::default(),
+    );
+    let other = run_journal(
+        &full,
+        full.len() as u64 + 1,
+        &dest,
+        JournalOptions::default(),
+    );
+    assert!(matches!(other, Err(Error::RemoteChanged)), "{other:?}");
 }

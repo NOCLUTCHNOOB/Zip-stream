@@ -20,6 +20,11 @@ pub fn lzma2() -> Vec<EncoderConfiguration> {
     vec![EncoderConfiguration::new(EncoderMethod::LZMA2)]
 }
 
+/// No compression: the packed data is the files' bytes, one after the other.
+pub fn copy() -> Vec<EncoderConfiguration> {
+    method(EncoderMethod::COPY)
+}
+
 pub fn method(m: EncoderMethod) -> Vec<EncoderConfiguration> {
     vec![EncoderConfiguration::new(m)]
 }

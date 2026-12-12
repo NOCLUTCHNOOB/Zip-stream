@@ -7,6 +7,7 @@ pub mod plan;
 pub mod remote_seek;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,19 +15,25 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use zs_core::{Error, ProgressEvent, ProgressSink, RangeSource, Result};
 use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
-use zs_sink::{ensure_space, DestRoot, OpenMode};
+use zs_sink::{ensure_space, DestRoot};
 use zs_zip::units::memory_plan;
 use zs_zip::{CountingSource, ExtractOptions, ExtractReport};
 
+use crate::earlier::{self, Earlier};
 use folder::{run_folder, Buffered, FolderCtx, ForwardSeek};
-use plan::{build_plan, read_archive, FolderPlan};
+use plan::{build_plan, plan_crc, read_archive, FolderPlan, Kind};
 
 fn join_error(e: tokio::task::JoinError) -> Error {
     Error::Io(std::io::Error::other(format!("task failed: {e}")))
 }
 
-/// Extracts the 7z archive behind `src` into `opts.dest`. Resume journals are not supported
-/// for 7z yet; `opts.journal` only selects overwrite behaviour (`restart`).
+/// Extracts the 7z archive behind `src` into `opts.dest`.
+///
+/// With `opts.journal` set, files a run finishes are recorded, and a later run keeps them: a
+/// folder whose files are all finished is not downloaded at all, and in a folder that is only
+/// partly finished the finished files are decoded through but not written again (a solid
+/// folder cannot be entered in the middle). A file that was being written when the run
+/// stopped starts again.
 pub async fn extract_sevenz(
     src: Arc<dyn RangeSource>,
     opts: ExtractOptions,
@@ -50,16 +57,90 @@ pub async fn extract_sevenz(
         compressed: plan.total_pack,
         uncompressed: plan.total_unpack,
     });
-    if opts.check_space {
-        ensure_space(&opts.dest, plan.total_unpack, None)?;
-    }
 
-    // Everything that needs no data, after all names were validated by `build_plan`.
-    let mode = match &opts.journal {
-        Some(j) if j.restart || j.overwrite => OpenMode::Truncate,
-        _ => OpenMode::CreateNew,
-    };
-    let root = Arc::new(DestRoot::new(&opts.dest, opts.sink.clone())?);
+    // What an earlier run finished (before anything is written).
+    let header = earlier::header(
+        "7z",
+        source.identity(),
+        plan.archive.files.len() as u64,
+        plan_crc(&plan.archive),
+    );
+    let header_requests = plan.header_requests;
+    let mut earlier = Earlier::load(&opts, &header)?;
+    let finished: HashSet<usize> = plan
+        .folders
+        .iter()
+        .flat_map(|f| f.files.iter())
+        .filter(|fe| {
+            fe.kind == Kind::File
+                && earlier.finished(&opts.dest, fe.index, &fe.name, fe.size, &fe.rel)
+        })
+        .map(|fe| fe.index)
+        .collect();
+    let finished_bytes: u64 = plan
+        .folders
+        .iter()
+        .flat_map(|f| f.files.iter())
+        .filter(|fe| finished.contains(&fe.index))
+        .map(|fe| fe.size)
+        .sum();
+    if opts.check_space {
+        ensure_space(
+            &opts.dest,
+            plan.total_unpack.saturating_sub(finished_bytes),
+            None,
+        )?;
+    }
+    earlier.start(&opts, &header)?;
+    let mode = earlier.mode;
+    let owned = std::mem::take(&mut earlier.owned);
+    let root = Arc::new(
+        DestRoot::new(&opts.dest, opts.sink.clone())?.tracking(earlier.journal.as_ref(), owned),
+    );
+    let earlier = Arc::new(earlier);
+    let finished = Arc::new(finished);
+    let result = extract_planned(
+        plan,
+        &opts,
+        source,
+        root,
+        earlier.clone(),
+        finished,
+        finished_bytes,
+        mode,
+    )
+    .await;
+    let result = result.map(|mut report| {
+        report.requests = counting.requests().saturating_sub(header_requests);
+        report
+    });
+    match result {
+        Ok(report) => {
+            if let Ok(e) = Arc::try_unwrap(earlier) {
+                e.succeeded()?;
+            }
+            Ok(report)
+        }
+        Err(e) => {
+            earlier.failed();
+            Err(e)
+        }
+    }
+}
+
+/// Everything after the plan: the entries that need no data, then the folders.
+#[allow(clippy::too_many_arguments)]
+async fn extract_planned(
+    plan: plan::SevenPlan,
+    opts: &ExtractOptions,
+    source: Arc<dyn RangeSource>,
+    root: Arc<DestRoot>,
+    earlier: Arc<Earlier>,
+    finished: Arc<HashSet<usize>>,
+    finished_bytes: u64,
+    mode: zs_sink::OpenMode,
+) -> Result<ExtractReport> {
+    let handle = tokio::runtime::Handle::current();
     let mut report = ExtractReport::default();
     for (rel, m) in &plan.dirs {
         root.create_dir(rel, *m)?;
@@ -74,6 +155,27 @@ pub async fn extract_sevenz(
         report.skipped += 1;
         opts.progress
             .on_event(ProgressEvent::Warning(format!("skipped symlink {name}")));
+    }
+
+    // A folder whose files an earlier run all finished is not downloaded again.
+    let all_done = |f: &FolderPlan| {
+        let mut files = f.files.iter().filter(|fe| fe.kind == Kind::File).peekable();
+        files.peek().is_some() && files.all(|fe| finished.contains(&fe.index))
+    };
+    let skipped_pack: u64 = plan
+        .folders
+        .iter()
+        .filter(|f| all_done(f))
+        .map(|f| f.pack_range.len())
+        .sum();
+    if !finished.is_empty() {
+        report.files += finished.len() as u64;
+        report.resumed_files = finished.len() as u64;
+        report.resumed_bytes = finished_bytes;
+        opts.progress.on_event(ProgressEvent::Resumed {
+            entries: finished.len() as u64,
+            compressed: skipped_pack,
+        });
     }
 
     let gate = ConnectionGate::new(opts.cfg.connections);
@@ -99,6 +201,9 @@ pub async fn extract_sevenz(
     };
 
     for folder in plan.folders {
+        if all_done(&folder) {
+            continue;
+        }
         while first_err.is_none() && set.len() >= mem.concurrency {
             if let Some(res) = set.join_next().await {
                 record(res, &mut report, &mut first_err);
@@ -122,11 +227,13 @@ pub async fn extract_sevenz(
             steal: false,
         };
         let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
-        let (root, progress, archive, handle) = (
+        let (root, progress, archive, handle, earlier, finished) = (
             root.clone(),
             opts.progress.clone(),
             archive.clone(),
             handle.clone(),
+            earlier.clone(),
+            finished.clone(),
         );
         set.spawn(async move {
             tokio::task::spawn_blocking(move || {
@@ -138,6 +245,8 @@ pub async fn extract_sevenz(
                         progress: progress.as_ref(),
                         mode,
                         archive: &archive,
+                        earlier: Some(earlier.as_ref()),
+                        finished: &finished,
                     },
                 )
             })
@@ -154,7 +263,6 @@ pub async fn extract_sevenz(
             child.cancel();
         }
     }
-    report.requests = counting.requests().saturating_sub(plan.header_requests);
     match first_err {
         Some(e) => Err(e),
         None => Ok(report),

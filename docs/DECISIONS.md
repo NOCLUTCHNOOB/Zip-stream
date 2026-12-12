@@ -371,3 +371,13 @@ with "already exists"; `--restart` gets past it.
   scripted run of the real page against a stub backend (restore, missing password, Retry,
   what gets saved). Not run on Windows by hand.
 
+## Continuing 7z and RAR (0.3.3)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-12 | 1 | Both formats reuse the zip/tar journal (`.zipstream/journal.jsonl`) through `zs_stream::earlier::Earlier`: header (container `7z` or `rar`), one line per finished file (index, name, size, CRC), `created` lines through the sink | One resume mechanism; the sink already knows which files are ours and may be overwritten |
+| 2026-12-12 | 2 | Resume is at file level only. 7z: a folder whose files are all finished is skipped without fetching; otherwise it is decoded from its start and finished files are read through, not written. RAR: read again from the start, finished files read through | A solid 7z folder and a RAR stream cannot be entered in the middle; saving decoder state was judged too big for the gain |
+| 2026-12-12 | 3 | The 7z journal header carries the entry count and a CRC over every name, size and checksum; RAR has no listing up front, so it carries 0 and relies on the ETag/size/date | A different archive must never be resumed over |
+| 2026-12-12 | 4 | A finished file counts as done only when the journal lists it with the same index, name and size and the file on disk has that size (`--verify` also its CRC) | Same rule as zip and tar |
+| 2026-12-12 | 5 | The free-space check for 7z counts only what is not finished | Resuming a big archive should not demand its whole size again |
+

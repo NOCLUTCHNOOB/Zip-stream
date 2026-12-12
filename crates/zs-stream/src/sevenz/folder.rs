@@ -8,6 +8,8 @@ use zs_core::{Error, ProgressEvent, ProgressSink, Result};
 use zs_sink::{DestRoot, OpenMode};
 use zs_zip::decode::io_to_error;
 
+use crate::earlier::Earlier;
+
 use super::plan::{map_decode_error, FileEntry, FolderPlan, Kind, DECODER_MEMORY_KB};
 
 const CHUNK: usize = 64 * 1024;
@@ -126,6 +128,10 @@ pub struct FolderCtx<'a> {
     pub progress: &'a dyn ProgressSink,
     pub mode: OpenMode,
     pub archive: &'a sevenz_rust2::Archive,
+    /// Journal of this run. `None` when nothing is recorded.
+    pub earlier: Option<&'a Earlier>,
+    /// Entries (by archive index) an earlier run finished: decoded through, never rewritten.
+    pub finished: &'a std::collections::HashSet<usize>,
 }
 
 /// A read error from the decoder stack: its own checksum failures become `Corrupt`.
@@ -139,15 +145,18 @@ fn read_error(e: io::Error) -> Error {
     }
 }
 
-fn pump(src: &mut dyn Read, writer: &mut zs_sink::EntryWriter) -> Result<u64> {
+/// Copies `src` into `writer`; returns the byte count and the CRC32 of what was copied.
+fn pump(src: &mut dyn Read, writer: &mut zs_sink::EntryWriter) -> Result<(u64, u32)> {
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
+    let mut crc = crc32fast::Hasher::new();
     loop {
         let n = src.read(&mut buf).map_err(read_error)?;
         if n == 0 {
-            return Ok(total);
+            return Ok((total, crc.finalize()));
         }
         writer.write_all(&buf[..n])?;
+        crc.update(&buf[..n]);
         total += n as u64;
     }
 }
@@ -161,9 +170,20 @@ fn write_entry(fe: &FileEntry, reader: &mut dyn Read, ctx: &FolderCtx<'_>) -> Re
         io::copy(reader, &mut io::sink()).map_err(read_error)?;
         return Ok(0);
     }
+    if ctx.finished.contains(&fe.index) {
+        // Finished in an earlier run. Its bytes are part of a solid stream and must be
+        // decoded to reach the next file, but nothing is written; the decoder still checks
+        // them against the archive's CRC.
+        ctx.root.resolve_file(&fe.rel)?;
+        io::copy(reader, &mut io::sink()).map_err(read_error)?;
+        return Ok(0);
+    }
     let mut writer = ctx.root.create_file(&fe.rel, Some(fe.size), ctx.mode)?;
-    pump(reader, &mut writer)?;
+    let (_, crc) = pump(reader, &mut writer)?;
     let n = writer.finish(fe.crc, fe.mtime, fe.unix_mode)?;
+    if let Some(e) = ctx.earlier {
+        e.record(fe.index, &fe.name, n, crc)?;
+    }
     ctx.progress.on_event(ProgressEvent::EntryDone {
         path: fe.name.clone(),
         bytes: n,
@@ -207,7 +227,7 @@ pub fn run_folder<R: Read + Seek>(
         }
         match write_entry(fe, reader, ctx) {
             Ok(n) => {
-                if fe.kind == Kind::File {
+                if fe.kind == Kind::File && !ctx.finished.contains(&fe.index) {
                     count += 1;
                     bytes += n;
                 }

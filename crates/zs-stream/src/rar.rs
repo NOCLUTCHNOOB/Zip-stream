@@ -7,7 +7,10 @@
 //! `sanitize_entry_path` and every file is written by `zs-sink`, so the traversal, overwrite
 //! and size checks are the same as for every other format.
 //!
-//! No resume: libarchive cannot restart in the middle of a (possibly solid) stream.
+//! Resume: libarchive cannot restart in the middle of a (possibly solid) stream, so a later
+//! run reads the archive again from its start. What it saves is the writing: files an earlier
+//! run finished (the journal lists them and they are checked on disk) are decoded through and
+//! not written again.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::AtomicU64;
@@ -18,6 +21,8 @@ use compress_tools::{ArchiveContents, ArchiveIteratorBuilder};
 use zs_core::{Container, Error, ProgressEvent, ProgressSink, Result};
 use zs_net::ProbeOutcome;
 use zs_sink::{sanitize_entry_path, DestRoot, LimitTracker, OpenMode, RelPath};
+
+use crate::earlier::{self, Earlier};
 use zs_zip::decode::io_to_error;
 use zs_zip::{ExtractOptions, ExtractReport};
 
@@ -311,6 +316,8 @@ pub struct RarReport {
     pub dirs: u64,
     pub skipped: u64,
     pub bytes_written: u64,
+    pub resumed_files: u64,
+    pub resumed_bytes: u64,
 }
 
 pub struct RarCtx<'a> {
@@ -321,13 +328,21 @@ pub struct RarCtx<'a> {
     pub max_entries: u64,
     /// Length of the archive stream, when known (libarchive 3.8.10+ asks for it).
     pub total_len: Option<u64>,
+    /// How files are opened (over what an earlier run left, or fresh).
+    pub mode: OpenMode,
+    /// The resume journal: finished files are skipped and new ones recorded.
+    pub earlier: Option<&'a Earlier>,
 }
 
 enum Current {
     /// Skipped entry (link, special file, directory): any data is dropped.
     Skip,
+    /// A file an earlier run finished: decoded through, never written.
+    Finished { size: u64 },
     File {
         writer: Box<zs_sink::EntryWriter>,
+        index: usize,
+        crc: crc32fast::Hasher,
         name: String,
         written: u64,
         mtime: Option<std::time::SystemTime>,
@@ -468,13 +483,20 @@ fn run_entries<R: Read + Seek>(
                         ctx.limits.check_entry(size, size)?;
                         ctx.progress
                             .on_event(ProgressEvent::EntryStarted { path: name.clone() });
-                        let writer = Box::new(ctx.root.create_file(
-                            &rel,
-                            Some(size),
-                            OpenMode::CreateNew,
-                        )?);
+                        let index = (entries - 1) as usize;
+                        if ctx
+                            .earlier
+                            .is_some_and(|e| e.finished(ctx.root.root(), index, &name, size, &rel))
+                        {
+                            ctx.root.resolve_file(&rel)?;
+                            current = Some(Current::Finished { size });
+                            continue;
+                        }
+                        let writer = Box::new(ctx.root.create_file(&rel, Some(size), ctx.mode)?);
                         Current::File {
                             writer,
+                            index,
+                            crc: crc32fast::Hasher::new(),
                             name,
                             written: 0,
                             mtime,
@@ -490,28 +512,36 @@ fn run_entries<R: Read + Seek>(
             }
             ArchiveContents::DataChunk(buf) => {
                 if let Some(Current::File {
-                    writer, written, ..
+                    writer,
+                    written,
+                    crc,
+                    ..
                 }) = &mut current
                 {
                     let n = buf.len() as u64;
                     *written += n;
                     ctx.meter.produced(n, *written)?;
                     writer.write_all(&buf)?;
+                    crc.update(&buf);
                 } else {
                     ctx.meter.produced(buf.len() as u64, 0)?;
                 }
             }
-            ArchiveContents::EndOfEntry => {
-                if let Some(Current::File {
+            ArchiveContents::EndOfEntry => match current.take() {
+                Some(Current::File {
                     writer,
+                    index,
+                    crc,
                     name,
                     mtime,
                     mode,
                     ..
-                }) = current.take()
-                {
+                }) => {
                     // `finish` refuses a file that ended short of its declared size.
                     let n = (*writer).finish(None, mtime, mode)?;
+                    if let Some(e) = ctx.earlier {
+                        e.record(index, &name, n, crc.finalize())?;
+                    }
                     ctx.progress.on_event(ProgressEvent::EntryDone {
                         path: name,
                         bytes: n,
@@ -519,7 +549,17 @@ fn run_entries<R: Read + Seek>(
                     report.files += 1;
                     report.bytes_written += n;
                 }
-            }
+                Some(Current::Finished { size }) => {
+                    ctx.progress.on_event(ProgressEvent::Resumed {
+                        entries: 1,
+                        compressed: 0,
+                    });
+                    report.files += 1;
+                    report.resumed_files += 1;
+                    report.resumed_bytes += size;
+                }
+                _ => {}
+            },
             ArchiveContents::Err(e) => return Err(map_archive_error(e)),
         }
     }
@@ -551,11 +591,13 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
     for note in &opened.notes {
         opts.progress.on_event(ProgressEvent::Warning(note.clone()));
     }
-    if opts.journal.is_some() {
-        opts.progress.on_event(ProgressEvent::Warning(
-            "RAR extraction cannot be resumed; the archive is read from the start".into(),
-        ));
-    }
+    // What an earlier run finished (nothing is written before this is known).
+    let header = earlier::header("rar", &opened.identity, 0, 0);
+    let mut earlier = Earlier::load(&opts, &header)?;
+    earlier.start(&opts, &header)?;
+    let mode = earlier.mode;
+    let owned = std::mem::take(&mut earlier.owned);
+    let earlier = Arc::new(earlier);
     opts.progress.on_event(ProgressEvent::Planned {
         entries: 0,
         compressed: opened.identity.total_len,
@@ -566,8 +608,10 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
     let total_len = Some(opened.identity.total_len).filter(|n| *n > 0);
     let reader = opened.reader;
     let job_cancel = opts.cancel.clone();
+    let job_earlier = earlier.clone();
     let job = tokio::task::spawn_blocking(move || -> Result<ExtractReport> {
-        let root = DestRoot::new(&opts.dest, opts.sink.clone())?;
+        let root = DestRoot::new(&opts.dest, opts.sink.clone())?
+            .tracking(job_earlier.journal.as_ref(), owned);
         let mut meter = Meter::new(
             &opts.cfg,
             compressed,
@@ -583,6 +627,8 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
             progress: opts.progress.as_ref(),
             max_entries: opts.cfg.max_entries,
             total_len,
+            mode,
+            earlier: Some(job_earlier.as_ref()),
         };
         let r = extract_rar_blocking(reader, &mut ctx)?;
         Ok(ExtractReport {
@@ -590,6 +636,8 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
             dirs: r.dirs,
             skipped: r.skipped,
             bytes_written: r.bytes_written,
+            resumed_files: r.resumed_files,
+            resumed_bytes: r.resumed_bytes,
             ..ExtractReport::default()
         })
     });
@@ -611,12 +659,21 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
         }
         ok => ok,
     };
-    result.map(|mut report| {
-        if let Some(c) = &opened.counting {
-            report.requests = c.requests();
+    match result {
+        Ok(mut report) => {
+            if let Some(c) = &opened.counting {
+                report.requests = c.requests();
+            }
+            if let Ok(e) = Arc::try_unwrap(earlier) {
+                e.succeeded()?;
+            }
+            Ok(report)
         }
-        report
-    })
+        Err(e) => {
+            earlier.failed();
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]

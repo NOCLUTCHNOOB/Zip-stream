@@ -32,5 +32,6 @@ compress-tools = { workspace = true, optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "zstd"] }
 
 [dev-dependencies]
+async-trait.workspace = true
 zs-testkit.workspace = true
 tempfile = "3"

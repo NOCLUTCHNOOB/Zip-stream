@@ -5,6 +5,7 @@
 //! straight to their final files. Nothing but the output is ever written.
 
 pub mod decode;
+pub mod earlier;
 pub mod meter;
 pub mod parallel;
 #[cfg(feature = "rar")]

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.3 (2026-12-12)
+
+- **7z and RAR continue after a restart.** An interrupted 7z or RAR extraction now keeps the
+  files it finished and a later run does not write them again (the journal lists them and each
+  file is checked on disk; `--verify` re-hashes them, `--restart` starts over).
+  - 7z: a folder whose files are all finished is not downloaded again. In a folder that is only
+    partly finished (a solid archive is one folder), the finished files are decoded through but
+    not written again, so the data before the file you stopped at is fetched again.
+  - RAR: libarchive reads forward only, so the archive is read again from its start; finished
+    files are decoded through and not written again.
+  - The file that was in progress when the run stopped starts again (no position inside a file
+    for these formats). A journal that belongs to a different archive is refused.
+  - Passwords for 7z and RAR are still not supported.
+
 ## 0.3.2 (2026-12-12)
 
 - **The queue is saved.** Closing ZipStream no longer loses the items that were waiting. The

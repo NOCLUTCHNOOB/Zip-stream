@@ -554,6 +554,46 @@ async fn sevenz_extracts_through_the_cli_and_needs_ranges() {
     assert!(stderr(&o).contains("range"), "{}", stderr(&o));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sevenz_continues_after_a_failed_run_through_the_cli() {
+    use zs_testkit::sevenz::{copy, sevenz, Item};
+    let files: Vec<(String, Vec<u8>)> = (0..10)
+        .map(|i| (format!("d/f{i}.bin"), pseudo_random(50 + i as u64, 300_000)))
+        .collect();
+    let items: Vec<Item<'_>> = files
+        .iter()
+        .map(|(n, d)| Item::File(n, d.clone()))
+        .collect();
+    let good = sevenz(&items, 1, copy());
+    // The last file's data is damaged in the first copy, so the first run stops there.
+    let mut bad = good.clone();
+    let at = 32 + 9 * 300_000 + 150_000;
+    bad[at] ^= 0xff;
+    let one = || Behavior {
+        etag: Some("\"seven\"".into()),
+        ..Behavior::default()
+    };
+    let s = serve(bad, one()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let o = zipstream(extract_args(&s, &dest, &SMALL_WINDOW), vec![]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(dest.join(".zipstream/journal.jsonl").exists());
+
+    s.add_file("/f.zip", good, one());
+    let o = zipstream(extract_args(&s, &dest, &SMALL_WINDOW), vec![]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!dest.join(".zipstream").exists(), "journal removed");
+    for (n, d) in &files {
+        assert_eq!(&std::fs::read(dest.join(n)).unwrap(), d, "{n}");
+    }
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        stdout.contains("resumed") && !stdout.contains("0 resumed"),
+        "{stdout}"
+    );
+}
+
 #[cfg(feature = "rar")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rar_extracts_through_the_cli_and_refuses_unsafe_names() {

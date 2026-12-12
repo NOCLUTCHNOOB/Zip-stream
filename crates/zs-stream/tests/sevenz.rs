@@ -321,3 +321,256 @@ async fn garbage_and_truncated_files_fail_cleanly() {
     let o = extract(bytes[..20].to_vec()).await;
     assert!(matches!(o.result, Err(Error::Corrupt(_))), "{:?}", o.result);
 }
+
+// --- Continuing after an interrupted run -------------------------------------------------
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use zs_core::{ByteRange, ByteStream, SourceIdentity};
+use zs_zip::JournalOptions;
+
+/// A source that counts the bytes it serves.
+struct Tally {
+    inner: MemSource,
+    served: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl RangeSource for Tally {
+    fn identity(&self) -> &SourceIdentity {
+        self.inner.identity()
+    }
+    async fn read_range(&self, range: ByteRange) -> Result<bytes::Bytes> {
+        self.served.fetch_add(range.len(), Ordering::Relaxed);
+        self.inner.read_range(range).await
+    }
+    async fn read_suffix(&self, n: u64) -> Result<bytes::Bytes> {
+        self.inner.read_suffix(n).await
+    }
+    async fn open_full_stream(&self) -> Result<ByteStream> {
+        self.inner.open_full_stream().await
+    }
+}
+
+#[derive(Default)]
+struct Resumes(AtomicU64);
+impl ProgressSink for Resumes {
+    fn on_event(&self, ev: ProgressEvent) {
+        if let ProgressEvent::Resumed { compressed, .. } = ev {
+            self.0.store(compressed, Ordering::Relaxed);
+        }
+    }
+}
+
+struct Again {
+    result: Result<ExtractReport>,
+    /// Bytes of the archive the run fetched, header included.
+    served: u64,
+    /// Packed bytes the run did not need to fetch because their folder was finished.
+    skipped_pack: u64,
+}
+
+async fn again(bytes: &[u8], dest: &Path, jo: JournalOptions) -> Again {
+    let src = Arc::new(Tally {
+        inner: MemSource::new(bytes.to_vec()).with_etag("\"one\""),
+        served: AtomicU64::new(0),
+    });
+    let progress = Arc::new(Resumes::default());
+    let opts = ExtractOptions {
+        cfg: small_cfg(),
+        dest: dest.to_path_buf(),
+        sink: SinkOptions::default(),
+        progress: progress.clone(),
+        cancel: CancellationToken::new(),
+        journal: Some(jo),
+        check_space: false,
+        password: None,
+    };
+    let result = extract_sevenz(src.clone(), opts).await;
+    Again {
+        result,
+        served: src.served.load(Ordering::Relaxed),
+        skipped_pack: progress.0.load(Ordering::Relaxed),
+    }
+}
+
+/// Flips a byte inside the data of the file at `at` (the archive holds stored data, in order,
+/// right after the 32-byte signature header), so decoding fails when it reaches that file.
+fn damage(bytes: &[u8], sizes: &[usize], at: usize) -> Vec<u8> {
+    let mut b = bytes.to_vec();
+    let start = 32 + sizes[..at].iter().sum::<usize>();
+    b[start + sizes[at] / 2] ^= 0xff;
+    b
+}
+
+fn random_files(n: usize, size: usize) -> Vec<(String, Vec<u8>)> {
+    (0..n)
+        .map(|i| {
+            (
+                format!("d{}/f{i}.bin", i % 3),
+                pseudo_random(100 + i as u64, size),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_non_solid_archive_skips_the_folders_that_were_finished_and_does_not_fetch_them() {
+    let f = random_files(12, 400_000);
+    let good = sevenz(&items(&f), 1, method(EncoderMethod::COPY));
+    let sizes: Vec<usize> = f.iter().map(|(_, d)| d.len()).collect();
+    let bad = damage(&good, &sizes, f.len() - 1);
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+
+    let first = again(&bad, &dest, JournalOptions::default()).await;
+    assert!(
+        matches!(first.result, Err(Error::Corrupt(_))),
+        "{:?}",
+        first.result
+    );
+    assert!(dest.join(".zipstream").is_dir(), "the journal is kept");
+
+    let second = again(&good, &dest, JournalOptions::default()).await;
+    let r = second.result.unwrap();
+    assert_eq!(r.files, 12);
+    assert!(r.resumed_files >= 3 && r.resumed_files < 12, "{r:?}");
+    assert_eq!(
+        r.resumed_bytes + r.bytes_written,
+        f.iter().map(|(_, d)| d.len() as u64).sum::<u64>()
+    );
+    assert!(
+        second.skipped_pack >= good.len() as u64 / 4,
+        "{}",
+        second.skipped_pack
+    );
+    // Reading the header costs up to two 1 MiB windows; beyond that only the folders that
+    // were not finished are fetched.
+    let header_windows = 2 * 1024 * 1024;
+    assert!(
+        second.served <= header_windows + (good.len() as u64 - second.skipped_pack) + 64 * 1024,
+        "finished folders are not fetched again: served {} with {} skipped of {}",
+        second.served,
+        second.skipped_pack,
+        good.len()
+    );
+    assert!(
+        second.served < first.served,
+        "the second run fetched less than the first ({} vs {})",
+        second.served,
+        first.served
+    );
+    let mut t = tree(&dest);
+    assert!(
+        !t.keys().any(|k| k.starts_with(".zipstream")),
+        "journal removed"
+    );
+    t.retain(|k, _| !k.starts_with(".zipstream"));
+    assert_eq!(t, expect(&f));
+}
+
+#[tokio::test]
+async fn a_solid_archive_decodes_through_finished_files_without_writing_them_again() {
+    let f = random_files(6, 100_000);
+    let good = sevenz(&items(&f), 0, method(EncoderMethod::COPY));
+    let sizes: Vec<usize> = f.iter().map(|(_, d)| d.len()).collect();
+    let bad = damage(&good, &sizes, f.len() - 1);
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+
+    let first = again(&bad, &dest, JournalOptions::default()).await;
+    assert!(
+        matches!(first.result, Err(Error::Corrupt(_))),
+        "{:?}",
+        first.result
+    );
+    // The failing file left nothing behind.
+    assert!(!dest.join(&f[5].0).exists());
+
+    // Same-size garbage in a finished file: a run that skipped it leaves it alone.
+    std::fs::write(dest.join(&f[0].0), vec![b'X'; 100_000]).unwrap();
+    let second = again(&good, &dest, JournalOptions::default()).await;
+    let r = second.result.unwrap();
+    assert_eq!((r.files, r.resumed_files), (6, 5), "{r:?}");
+    assert_eq!(r.bytes_written, 100_000);
+    assert_eq!(
+        second.skipped_pack, 0,
+        "one solid folder is read again from its start"
+    );
+    assert_eq!(
+        std::fs::read(dest.join(&f[0].0)).unwrap(),
+        vec![b'X'; 100_000]
+    );
+    for (n, data) in f.iter().skip(1) {
+        assert_eq!(&std::fs::read(dest.join(n)).unwrap(), data, "{n}");
+    }
+}
+
+#[tokio::test]
+async fn verify_and_restart_rewrite_a_changed_finished_file() {
+    let f = random_files(6, 100_000);
+    let good = sevenz(&items(&f), 0, method(EncoderMethod::COPY));
+    let sizes: Vec<usize> = f.iter().map(|(_, d)| d.len()).collect();
+    let bad = damage(&good, &sizes, f.len() - 1);
+    for (verify, restart) in [(true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out");
+        let _ = again(&bad, &dest, JournalOptions::default()).await;
+        std::fs::write(dest.join(&f[0].0), vec![b'X'; 100_000]).unwrap();
+        let jo = JournalOptions {
+            verify,
+            restart,
+            ..JournalOptions::default()
+        };
+        let r = again(&good, &dest, jo).await.result.unwrap();
+        assert_eq!(r.files, 6);
+        assert_eq!(
+            std::fs::read(dest.join(&f[0].0)).unwrap(),
+            f[0].1,
+            "verify={verify} restart={restart}"
+        );
+        assert_eq!(r.resumed_files, if restart { 0 } else { 4 }, "{r:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_journal_from_a_different_archive_is_refused() {
+    let f = random_files(4, 50_000);
+    let good = sevenz(&items(&f), 0, method(EncoderMethod::COPY));
+    let sizes: Vec<usize> = f.iter().map(|(_, d)| d.len()).collect();
+    let bad = damage(&good, &sizes, 3);
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let _ = again(&bad, &dest, JournalOptions::default()).await;
+
+    // Another archive: same names, different contents.
+    let other_files: Vec<(String, Vec<u8>)> = f
+        .iter()
+        .map(|(n, d)| (n.clone(), d.iter().map(|b| b ^ 0x5a).collect()))
+        .collect();
+    let other = sevenz(&items(&other_files), 0, method(EncoderMethod::COPY));
+    let r = again(&other, &dest, JournalOptions::default()).await;
+    assert!(
+        matches!(r.result, Err(Error::RemoteChanged)),
+        "{:?}",
+        r.result
+    );
+}
+
+#[tokio::test]
+async fn a_finished_run_leaves_no_journal_and_a_second_run_over_it_conflicts_as_before() {
+    let f = random_files(3, 20_000);
+    let good = sevenz(&items(&f), 1, lzma2());
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("out");
+    let r = again(&good, &dest, JournalOptions::default())
+        .await
+        .result
+        .unwrap();
+    assert_eq!((r.files, r.resumed_files), (3, 0));
+    assert!(!dest.join(".zipstream").exists());
+    let again_ = again(&good, &dest, JournalOptions::default()).await;
+    assert!(
+        again_.result.is_err(),
+        "existing files are not overwritten without a journal"
+    );
+}

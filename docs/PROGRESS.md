@@ -98,7 +98,7 @@ See "Where things stand" at the end of this file.
 - Next step: run the nightly fuzz workflow once (Actions -> nightly -> Run workflow), then tag `v0.1.0`.
 - Nightly fuzz (manual run #3, 2026-12-06): 7 of 8 targets ran 10 minutes with no crash, hang or oversized allocation (find_eocd, parse_central, read_local_header, sanitize_entry_path, sniff, xz_index, zstd_table). `sevenz_plan` failed on its first input because the harness called `spawn_blocking` outside the runtime (harness bug, fixed); it has not yet had a clean 10-minute run. Earlier nightly failures were workflow bugs (rust-toolchain.toml overriding nightly; relative seed path).
 
-### Where things stand (2026-12-12, v0.3.2 on main) — read this and the section below first in a new session
+### Where things stand (2026-12-12, v0.3.3 on main) — read this and the section below first in a new session
 - Released: v0.1.0, v0.1.1 (zip Zstandard), v0.1.2 (Windows setup wizard only, `SHA256SUMS.txt`). v0.1.3 is on `main` and CI is green; the owner still has to create tag `v0.1.3` and the release in the GitHub UI (tag pushes from the agent are refused with HTTP 403).
 - 0.1.3 fixed the progress display: bytes are counted while large zip entries and 7z folders download (before, they counted only on completion, so speed/ETA looked far too low).
 - Open question: real download speed against `tunnel5.dlproxy.uk` links vs FDM (~10 MB/s). Not measured. Plan: `zipstream get "<url>" t.zip --connections 8/16/32`, then `extract --connections 16`, with `-vv`. Scheduling is pull-based (a free connection takes the next unclaimed 4 MiB block; units are in archive order; tail-stealing only when nothing is left to claim). Idea, not built: start the largest entries first.
@@ -117,10 +117,11 @@ See "Where things stand" at the end of this file.
 - Zstd (0.2.5, capped in 0.2.6, 2026-12-10): a user's zip with a big zstd entry still restarted it, so zstd entries now keep their compressed data in `name.zscache` and continue from it (see DECISIONS "Continuing a zstd zip entry" and its 0.2.6 amendment: capped by `extra_space`, default 2 GiB, because the owner wants little extra disk). The user's zip has method 93 (zstd) entries, confirmed with Python; not run on their real file; tests in `crates/zs-zip/tests/continuing.rs`.
 - 0.2.7 (2026-12-10): files are named from `Content-Disposition`; speed limit and connections options in the window ("More options"); see DECISIONS. The speed limit is not measured against a real server, only the test server.
 - 0.2.8 (2026-12-11): zip passwords (ZipCrypto and WinZip AES), CLI `--password` / `ZS_PASSWORD`, a Password box and a "Try again" prompt in the window; see DECISIONS "Passwords for zip". Tested with archives made by Info-ZIP and 7-Zip. Not run on Windows by hand; no independent review. A step to make a non-ASCII AES fixture with `pyzipper` was blocked by the safety check and not retried.
+- 0.3.3 (2026-12-12): 7z and RAR keep their finished files after a restart (`crates/zs-stream/src/earlier.rs`, tests in `crates/zs-stream/tests/{sevenz,rar}.rs`); a finished 7z folder is not fetched again, the file in progress starts again. Not run on a real archive over the network or on Windows; no independent review. The pop-up (0.3.1) and the saved queue (0.3.2) were confirmed working by the owner.
 - 0.3.2 (2026-12-12): the queue is saved across restarts (`queue.json`, `crates/zs-app/src/queue.rs`); passwords are still never saved.
 - 0.3.1 (2026-12-12): fix for the pop-up not showing on Windows: the installer registers the notification name (AppUserModelID). Not yet confirmed on a real PC.
 - 0.3.0 (2026-12-11): a download queue in the window (`app/ui/queue.js`, `runQueue` in `main.js`), in memory only; see DECISIONS "Queue".
 - 0.2.9 (2026-12-11): a pop-up notification when a run ends in the background (`tauri-plugin-notification`); not seen working on any desktop, only built.
 - App checks: `cd app && cargo fmt && cargo clippy --all-targets -- -D warnings`.
-- Possible next: RAR in releases, passwords for 7z/RAR, 7z resume.
-- Known gaps: no passwords for 7z/RAR and no strong zip encryption, no multi-volume RAR, release builds lack RAR, 7z cannot resume, no queue.
+- Possible next: RAR in releases, passwords for 7z/RAR, code signing.
+- Known gaps: no passwords for 7z/RAR and no strong zip encryption, no multi-volume RAR, release builds lack RAR, 7z and RAR resume only at file level (the file in progress starts again).
