@@ -17,6 +17,11 @@ impl Password {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
+
+    /// The password as text, for libraries that take a string (7z, RAR).
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for Password {
@@ -35,5 +40,6 @@ mod tests {
         assert!(!format!("{p:?}").contains("hunter2"));
         assert!(!format!("{:?}", Some(p.clone())).contains("hunter2"));
         assert_eq!(p.as_bytes(), b"hunter2");
+        assert_eq!(p.as_str(), "hunter2");
     }
 }

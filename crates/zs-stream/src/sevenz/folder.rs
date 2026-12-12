@@ -10,7 +10,9 @@ use zs_zip::decode::io_to_error;
 
 use crate::earlier::Earlier;
 
-use super::plan::{map_decode_error, FileEntry, FolderPlan, Kind, DECODER_MEMORY_KB};
+use super::plan::{
+    blame_password, map_decode_error, FileEntry, FolderPlan, Kind, DECODER_MEMORY_KB,
+};
 
 const CHUNK: usize = 64 * 1024;
 
@@ -132,6 +134,8 @@ pub struct FolderCtx<'a> {
     pub earlier: Option<&'a Earlier>,
     /// Entries (by archive index) an earlier run finished: decoded through, never rewritten.
     pub finished: &'a std::collections::HashSet<usize>,
+    /// For encrypted folders.
+    pub password: &'a Password,
 }
 
 /// A read error from the decoder stack: its own checksum failures become `Corrupt`.
@@ -198,13 +202,12 @@ pub fn run_folder<R: Read + Seek>(
     source: &mut R,
     ctx: &FolderCtx<'_>,
 ) -> Result<(u64, u64)> {
-    let password = Password::default();
     let decoder = BlockDecoder::new_with_memory_limit(
         1,
         DECODER_MEMORY_KB,
         folder.index,
         ctx.archive,
-        &password,
+        ctx.password,
         source,
     );
     let mut files = folder.files.iter();
@@ -240,9 +243,9 @@ pub fn run_folder<R: Read + Seek>(
         }
     });
     if let Some(e) = failure {
-        return Err(e);
+        return Err(blame_password(e, folder.encrypted));
     }
-    res.map_err(map_decode_error)?;
+    res.map_err(|e| map_decode_error(e, folder.encrypted))?;
     Ok((count, bytes))
 }
 

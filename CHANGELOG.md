@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.4 (2026-12-12)
+
+- **Passwords for 7z.** An AES-256 protected 7z extracts when you give the password, also when
+  the archive hides its file list. The window shows the Password box as soon as you paste the
+  link; the command line takes `--password` or `ZS_PASSWORD`. A missing password is reported
+  before anything is downloaded.
+  - A wrong password cannot be told apart from damaged data until a file fails its checksum, so
+    it is reported once the first file has been read (7-Zip says the same: "wrong password?").
+    No partly written file is left behind.
+  - RAR is unchanged: libarchive, the library ZipStream uses for RAR, cannot decrypt RAR
+    archives, so a protected RAR is still refused.
+
 ## 0.3.3 (2026-12-12)
 
 - **7z and RAR continue after a restart.** An interrupted 7z or RAR extraction now keeps the

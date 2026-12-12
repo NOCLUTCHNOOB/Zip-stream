@@ -69,3 +69,44 @@ fn a_missing_or_wrong_password_fails_clearly_and_writes_nothing() {
         );
     }
 }
+
+#[test]
+fn a_protected_7z_takes_the_same_flag_and_fails_the_same_way() {
+    use zs_testkit::sevenz::{sevenz_encrypted, Item};
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("p.7z");
+    let items = [Item::File("hello.txt", b"hello, 7z world\n".to_vec())];
+    std::fs::write(&file, sevenz_encrypted(&items, "secret", true)).unwrap();
+    let f = file.to_string_lossy();
+
+    for (pass, want) in [
+        (None, "password is needed"),
+        (Some("nope"), "wrong password"),
+    ] {
+        let dest = d.path().join(format!("out-{pass:?}"));
+        let dest_s = dest.to_string_lossy();
+        let o = match pass {
+            None => run(&["extract", &f, &dest_s], &[]),
+            Some(p) => run(&["extract", &f, &dest_s, "--password", p], &[]),
+        };
+        assert_ne!(o.status.code(), Some(0));
+        assert!(err(&o).contains(want), "{}", err(&o));
+        assert!(!dest.join("hello.txt").exists());
+    }
+    let dest = d.path().join("ok");
+    let o = run(
+        &[
+            "extract",
+            &f,
+            &dest.to_string_lossy(),
+            "--password",
+            "secret",
+        ],
+        &[],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"hello, 7z world\n"
+    );
+}

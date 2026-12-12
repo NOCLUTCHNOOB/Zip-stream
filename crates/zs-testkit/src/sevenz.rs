@@ -97,14 +97,27 @@ fn write_items(w: &mut ArchiveWriter<Cursor<Vec<u8>>>, items: &[Item<'_>], per_f
 
 /// Content encrypted with AES-256 (header left readable unless `encrypt_header`).
 pub fn sevenz_encrypted(items: &[Item<'_>], password: &str, encrypt_header: bool) -> Vec<u8> {
+    sevenz_encrypted_with(items, password, encrypt_header, 0, EncoderMethod::LZMA2)
+}
+
+/// As `sevenz_encrypted`, with `per_folder` files per folder (see `sevenz`) and `inner` as the
+/// compression under the encryption (`COPY` makes a wrong password produce garbage that only
+/// the CRC catches).
+pub fn sevenz_encrypted_with(
+    items: &[Item<'_>],
+    password: &str,
+    encrypt_header: bool,
+    per_folder: usize,
+    inner: EncoderMethod,
+) -> Vec<u8> {
     let mut w = ArchiveWriter::new(Cursor::new(Vec::new())).expect("7z writer");
     w.set_content_methods(vec![
         EncoderConfiguration::new(EncoderMethod::AES256_SHA256).with_options(EncoderOptions::Aes(
             AesEncoderOptions::new(Password::new(password)),
         )),
-        EncoderConfiguration::new(EncoderMethod::LZMA2),
+        EncoderConfiguration::new(inner),
     ]);
     w.set_encrypt_header(encrypt_header);
-    write_items(&mut w, items, 0);
+    write_items(&mut w, items, per_folder);
     w.finish().expect("finish 7z").into_inner()
 }

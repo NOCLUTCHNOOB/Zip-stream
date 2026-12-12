@@ -8,7 +8,7 @@ use zs_core::{Config, Error, ProgressEvent, ProgressSink, RangeSource, Result};
 use zs_sink::SinkOptions;
 use zs_stream::extract_sevenz;
 use zs_testkit::fixtures::{compressible, pseudo_random};
-use zs_testkit::sevenz::{lzma2, method, sevenz, sevenz_encrypted, Item};
+use zs_testkit::sevenz::{lzma2, method, sevenz, sevenz_encrypted, sevenz_encrypted_with, Item};
 use zs_testkit::MemSource;
 use zs_zip::{CountingSource, ExtractOptions, ExtractReport};
 
@@ -219,17 +219,97 @@ async fn empty_files_empty_dirs_unicode_and_symlinks() {
     );
 }
 
+async fn extract_pw(bytes: Vec<u8>, password: Option<&str>) -> Out {
+    let dir = tempfile::tempdir().unwrap();
+    let counting = Arc::new(CountingSource::new(Arc::new(MemSource::new(bytes))));
+    let progress = Arc::new(Collect::default());
+    let opts = ExtractOptions {
+        cfg: small_cfg(),
+        dest: dir.path().join("out"),
+        sink: SinkOptions::default(),
+        progress: progress.clone(),
+        cancel: CancellationToken::new(),
+        journal: None,
+        check_space: false,
+        password: password.map(zs_core::Password::new),
+    };
+    let src: Arc<dyn RangeSource> = counting.clone();
+    let result = extract_sevenz(src, opts).await;
+    let warnings = progress.0.lock().unwrap().clone();
+    Out {
+        result,
+        dir,
+        requests: counting.requests(),
+        warnings,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn encrypted_content_and_encrypted_header_are_unsupported() {
+async fn an_encrypted_archive_asks_for_a_password_and_writes_nothing() {
     let f = files(3);
     for header in [false, true] {
-        let o = extract(sevenz_encrypted(&items(&f), "secret", header)).await;
-        match &o.result {
-            Err(Error::Unsupported(m)) => assert!(m.contains("encrypted"), "{m}"),
-            other => panic!("header_encrypted={header}: {other:?}"),
-        }
+        let o = extract_pw(sevenz_encrypted(&items(&f), "secret", header), None).await;
+        assert!(
+            matches!(o.result, Err(Error::PasswordRequired)),
+            "header_encrypted={header}: {:?}",
+            o.result
+        );
         assert!(o.tree().is_empty(), "nothing may be written");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_password_is_reported_as_wrong_and_leaves_no_file() {
+    let f = files(3);
+    for header in [false, true] {
+        for inner in [EncoderMethod::LZMA2, EncoderMethod::COPY] {
+            let bytes = sevenz_encrypted_with(&items(&f), "secret", header, 0, inner);
+            let o = extract_pw(bytes, Some("not-it")).await;
+            assert!(
+                matches!(o.result, Err(Error::WrongPassword)),
+                "header_encrypted={header} inner={inner:?}: {:?}",
+                o.result
+            );
+            // A folder may have been made, but no file.
+            let files: Vec<_> = o.tree().into_keys().filter(|k| !k.ends_with('/')).collect();
+            assert!(files.is_empty(), "no partial file: {:?}", files);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_right_password_extracts_every_kind_of_encrypted_archive() {
+    let f = files(6);
+    for header in [false, true] {
+        for (per, inner) in [
+            (0, EncoderMethod::LZMA2),
+            (1, EncoderMethod::LZMA2),
+            (2, EncoderMethod::COPY),
+        ] {
+            let bytes = sevenz_encrypted_with(&items(&f), "secret", header, per, inner);
+            let o = extract_pw(bytes, Some("secret")).await;
+            o.result.as_ref().unwrap_or_else(|e| {
+                panic!("header={header} per_folder={per} inner={inner:?}: {e:?}")
+            });
+            assert_eq!(o.tree(), expect(&f), "header={header} per_folder={per}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_password_with_accents_and_a_password_on_a_plain_archive_are_fine() {
+    let f = files(2);
+    let o = extract_pw(
+        sevenz_encrypted(&items(&f), "pässwörd-é", true),
+        Some("pässwörd-é"),
+    )
+    .await;
+    o.result.as_ref().unwrap();
+    assert_eq!(o.tree(), expect(&f));
+    // A password nobody asked for changes nothing.
+    let o = extract_pw(sevenz(&items(&f), 1, lzma2()), Some("unused")).await;
+    o.result.as_ref().unwrap();
+    assert_eq!(o.tree(), expect(&f));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

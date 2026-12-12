@@ -222,7 +222,7 @@ async fn the_7z_plan_parser_survives_garbage() {
         let src: Arc<dyn RangeSource> = Arc::new(MemSource::new(input));
         let cfg = cfg.clone();
         let handle = tokio::runtime::Handle::current();
-        let r = tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg))
+        let r = tokio::task::spawn_blocking(move || read_archive(src, handle, &cfg, None))
             .await
             .expect("the parser must not panic");
         let _ = r;

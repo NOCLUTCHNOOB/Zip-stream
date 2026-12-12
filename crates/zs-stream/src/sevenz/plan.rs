@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use sevenz_rust2::{Archive, EncoderMethod, Error as SzError, Password};
 use tokio::runtime::Handle;
+use zs_core::Password as UserPassword;
 use zs_core::{ByteRange, Config, Error, RangeSource, Result};
 use zs_sink::{sanitize_entry_path, RelPath, JOURNAL_DIR};
 use zs_zip::decode::io_to_error;
@@ -50,6 +51,8 @@ pub struct FolderPlan {
     /// Several pack streams (BCJ2): the decoder seeks between them, so the range is buffered.
     pub random_access: bool,
     pub unpack_size: u64,
+    /// The folder's data is encrypted (and a password was given).
+    pub encrypted: bool,
     /// Entries with data, in the order the decoder produces them.
     pub files: Vec<FileEntry>,
 }
@@ -68,9 +71,10 @@ pub struct SevenPlan {
 
 fn map_error(e: SzError) -> Error {
     match e {
-        SzError::PasswordRequired | SzError::MaybeBadPassword(_) => {
-            Error::Unsupported("encrypted".into())
-        }
+        SzError::PasswordRequired => Error::PasswordRequired,
+        // Only the header can say this before any data is read: the password was wrong, or
+        // there was none. `map_header_error` tells those apart.
+        SzError::MaybeBadPassword(_) => Error::WrongPassword,
         SzError::BadSignature(_) => Error::Unsupported("not a 7z archive".into()),
         SzError::UnsupportedVersion { major, minor } => {
             Error::Unsupported(format!("7z format version {major}.{minor}"))
@@ -99,9 +103,30 @@ fn map_error(e: SzError) -> Error {
     }
 }
 
-/// Maps a decoding-time 7z error (folder data) to ours.
-pub fn map_decode_error(e: SzError) -> Error {
-    map_error(e)
+/// Maps a decoding-time 7z error (folder data) to ours. In an encrypted folder a decoding
+/// failure is almost always a wrong password (7-Zip says the same: "wrong password?"), since
+/// AES gives garbage, not an error, when the key is wrong.
+pub fn map_decode_error(e: SzError, encrypted: bool) -> Error {
+    blame_password(map_error(e), encrypted)
+}
+
+/// In an encrypted folder, data that fails to decode or to match its CRC is read as a wrong
+/// password.
+pub fn blame_password(e: Error, encrypted: bool) -> Error {
+    if encrypted && matches!(e, Error::Corrupt(_) | Error::CrcMismatch { .. }) {
+        Error::WrongPassword
+    } else {
+        e
+    }
+}
+
+pub fn is_aes(c: &sevenz_rust2::Coder) -> bool {
+    c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256
+}
+
+/// The 7z library's password for the user's.
+pub fn sz_password(p: Option<&UserPassword>) -> Password {
+    p.map_or_else(Password::empty, |p| Password::from(p.as_str()))
 }
 
 /// Blocking: parses the header through `RemoteSeek`. Call from `spawn_blocking`.
@@ -109,6 +134,7 @@ pub fn read_archive(
     src: Arc<dyn RangeSource>,
     handle: Handle,
     cfg: &Config,
+    password: Option<&UserPassword>,
 ) -> Result<(Archive, u64)> {
     let total = src.identity().total_len;
     let mut rs = RemoteSeek::new(src, handle);
@@ -147,8 +173,14 @@ pub fn read_archive(
         }
     }
     rs.seek(SeekFrom::Start(0)).map_err(io_to_error)?;
-    let archive = Archive::read_with_memory_limit(&mut rs, &Password::default(), DECODER_MEMORY_KB)
-        .map_err(map_error)?;
+    let archive =
+        Archive::read_with_memory_limit(&mut rs, &sz_password(password), DECODER_MEMORY_KB)
+            .map_err(|e| match (map_error(e), password.is_some()) {
+                // An encrypted header and a password that did not open it.
+                (Error::WrongPassword | Error::PasswordRequired, true) => Error::WrongPassword,
+                (Error::WrongPassword, false) => Error::PasswordRequired,
+                (other, _) => other,
+            })?;
     Ok((archive, rs.requests()))
 }
 
@@ -189,6 +221,7 @@ pub fn build_plan(
     total_len: u64,
     header_requests: u64,
     cfg: &Config,
+    password: Option<&UserPassword>,
 ) -> Result<SevenPlan> {
     if archive.files.len() as u64 > cfg.max_entries {
         return Err(Error::LimitExceeded(format!(
@@ -205,12 +238,9 @@ pub fn build_plan(
     let (mut total_unpack, mut total_pack) = (0u64, 0u64);
 
     for (b, block) in archive.blocks.iter().enumerate() {
-        if block
-            .coders
-            .iter()
-            .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
-        {
-            return Err(Error::Unsupported("encrypted".into()));
+        let encrypted = block.coders.iter().any(is_aes);
+        if encrypted && password.is_none() {
+            return Err(Error::PasswordRequired);
         }
         let first = *first_pack
             .get(b)
@@ -257,6 +287,7 @@ pub fn build_plan(
             pack_range: ByteRange::new(start, end),
             random_access,
             unpack_size: unpack,
+            encrypted,
             files: Vec::new(),
         }));
     }

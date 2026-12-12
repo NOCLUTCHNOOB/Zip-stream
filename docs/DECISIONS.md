@@ -381,3 +381,12 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-12 | 4 | A finished file counts as done only when the journal lists it with the same index, name and size and the file on disk has that size (`--verify` also its CRC) | Same rule as zip and tar |
 | 2026-12-12 | 5 | The free-space check for 7z counts only what is not finished | Resuming a big archive should not demand its whole size again |
 
+## Passwords for 7z (0.3.4)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-12 | 1 | 7z AES-256 is supported through `sevenz-rust2`'s `Password` (the user's text as UTF-16, as 7-Zip does); `zs_core::Password` gained `as_str()` | The library already decodes it; only the plumbing was missing |
+| 2026-12-12 | 2 | RAR passwords are not supported. libarchive's RAR/RAR5 reader reports "Encryption is not supported" (checked against 3.7.2 and the upstream pull request that added the message), so passing a passphrase changes nothing | Supporting it needs another RAR decoder: a new dependency (and licence/audit review) the owner has not asked for |
+| 2026-12-12 | 3 | A missing password is found while planning (header or a folder with the AES coder), before any data is fetched. A wrong one cannot be known earlier: with AES a wrong key gives garbage, so in an encrypted folder any decode error or CRC mismatch is reported as `WrongPassword` | Same ambiguity as 7-Zip's "Data error in encrypted file. Wrong password?"; the other choice would be calling every damaged encrypted archive "damaged" |
+| 2026-12-12 | 4 | Looking at a 7z link reads its header once (`zs_stream::sevenz::needs_password`) so the window shows the Password box up front | The retry prompt after a failure still works for everything else (RAR, odd cases) |
+

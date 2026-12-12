@@ -42,6 +42,9 @@ pub struct Inspection {
     /// Only for a local zip or one on a server with ranges. An `Err` means it was reached but the
     /// directory could not be used (encrypted, damaged, ...); the fields above still hold.
     pub zip: Option<Result<ZipSummary>>,
+    /// A 7z archive whose header or data needs a password (only checked for a local 7z or one
+    /// on a server with ranges).
+    pub sevenz_encrypted: bool,
     /// HTTP requests made, including the probe (0 for a local file).
     pub requests: u64,
 }
@@ -83,6 +86,7 @@ impl Opened {
             etag: None,
             last_modified: None,
             zip: None,
+            sevenz_encrypted: false,
             requests: u64::from(!local),
         };
         let source: Arc<dyn RangeSource> = match self.origin {
@@ -108,6 +112,16 @@ impl Opened {
                 out.requests += counting.n.load(Ordering::SeqCst);
             }
             out.zip = Some(plan.map(|p| ZipSummary::from(&p)));
+        } else if container == Container::SevenZ {
+            let counting = Arc::new(Counting {
+                inner: source,
+                n: AtomicU64::new(0),
+            });
+            out.sevenz_encrypted =
+                zs_stream::sevenz::needs_password(counting.clone(), &self.cfg).await;
+            if !local {
+                out.requests += counting.n.load(Ordering::SeqCst);
+            }
         }
         out
     }

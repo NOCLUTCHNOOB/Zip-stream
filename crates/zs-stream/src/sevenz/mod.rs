@@ -21,10 +21,27 @@ use zs_zip::{CountingSource, ExtractOptions, ExtractReport};
 
 use crate::earlier::{self, Earlier};
 use folder::{run_folder, Buffered, FolderCtx, ForwardSeek};
-use plan::{build_plan, plan_crc, read_archive, FolderPlan, Kind};
+use plan::{build_plan, plan_crc, read_archive, sz_password, FolderPlan, Kind};
 
 fn join_error(e: tokio::task::JoinError) -> Error {
     Error::Io(std::io::Error::other(format!("task failed: {e}")))
+}
+
+/// Whether a 7z archive needs a password: its header is encrypted or one of its folders is.
+/// Reads only the header. Anything else that goes wrong counts as "no", since extraction
+/// reports it properly.
+pub async fn needs_password(source: Arc<dyn RangeSource>, cfg: &zs_core::Config) -> bool {
+    let (handle, cfg) = (tokio::runtime::Handle::current(), cfg.clone());
+    tokio::task::spawn_blocking(move || match read_archive(source, handle, &cfg, None) {
+        Err(Error::PasswordRequired) => true,
+        Err(_) => false,
+        Ok((archive, _)) => archive
+            .blocks
+            .iter()
+            .any(|b| b.coders.iter().any(plan::is_aes)),
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Extracts the 7z archive behind `src` into `opts.dest`.
@@ -46,12 +63,23 @@ pub async fn extract_sevenz(
 
     // Header: a few requests, parsed on a blocking thread.
     let (archive, header_requests) = {
-        let (s, h, cfg) = (source.clone(), handle.clone(), opts.cfg.clone());
-        tokio::task::spawn_blocking(move || read_archive(s, h, &cfg))
+        let (s, h, cfg, pw) = (
+            source.clone(),
+            handle.clone(),
+            opts.cfg.clone(),
+            opts.password.clone(),
+        );
+        tokio::task::spawn_blocking(move || read_archive(s, h, &cfg, pw.as_ref()))
             .await
             .map_err(join_error)??
     };
-    let plan = build_plan(archive, total_len, header_requests, &opts.cfg)?;
+    let plan = build_plan(
+        archive,
+        total_len,
+        header_requests,
+        &opts.cfg,
+        opts.password.as_ref(),
+    )?;
     opts.progress.on_event(ProgressEvent::Planned {
         entries: plan.archive.files.len() as u64,
         compressed: plan.total_pack,
@@ -178,6 +206,7 @@ async fn extract_planned(
         });
     }
 
+    let password = Arc::new(sz_password(opts.password.as_ref()));
     let gate = ConnectionGate::new(opts.cfg.connections);
     let child = opts.cancel.child_token();
     let mem = memory_plan(&opts.cfg, plan.folders.len());
@@ -227,13 +256,14 @@ async fn extract_planned(
             steal: false,
         };
         let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
-        let (root, progress, archive, handle, earlier, finished) = (
+        let (root, progress, archive, handle, earlier, finished, password) = (
             root.clone(),
             opts.progress.clone(),
             archive.clone(),
             handle.clone(),
             earlier.clone(),
             finished.clone(),
+            password.clone(),
         );
         set.spawn(async move {
             tokio::task::spawn_blocking(move || {
@@ -247,6 +277,7 @@ async fn extract_planned(
                         archive: &archive,
                         earlier: Some(earlier.as_ref()),
                         finished: &finished,
+                        password: &password,
                     },
                 )
             })

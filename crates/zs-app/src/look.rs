@@ -246,7 +246,10 @@ async fn describe(opened: Opened, kind: Kind, name: String) -> Result<Found, Fai
                 found.actions.push(Action::Extract);
             }
             Some(Err(e)) => why_not = Some(explain(&e).message),
-            None => found.actions.push(Action::Extract),
+            None => {
+                found.encrypted = seen.sevenz_encrypted;
+                found.actions.push(Action::Extract);
+            }
         }
     }
     if kind == Kind::Link {
