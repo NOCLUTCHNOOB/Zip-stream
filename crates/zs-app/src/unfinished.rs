@@ -95,23 +95,28 @@ impl Saved {
 
     /// Failing to remember must not fail the run itself.
     fn write(&self, items: &[Unfinished]) {
-        let Ok(json) = serde_json::to_vec_pretty(items) else {
-            return;
-        };
-        if let Some(dir) = self.file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Ok(json) = serde_json::to_vec_pretty(items) {
+            write_private(&self.file, &json);
         }
-        let temp = self.file.with_extension("tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let written = options
-            .open(&temp)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, &json));
-        if written.is_ok() {
-            let _ = std::fs::rename(&temp, &self.file);
-        }
+    }
+}
+
+/// Writes a small file only the user can read, replacing the old one in one step. Links in it
+/// may carry access tokens. A failure is ignored: remembering must never fail a run.
+pub(crate) fn write_private(file: &Path, bytes: &[u8]) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let temp = file.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options
+        .open(&temp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, bytes));
+    if written.is_ok() {
+        let _ = std::fs::rename(&temp, file);
     }
 }
 

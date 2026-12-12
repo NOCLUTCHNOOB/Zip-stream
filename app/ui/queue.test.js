@@ -68,4 +68,52 @@ const names = (q) => q.items().map((i) => i.label).join(",");
   assert.equal(q.remove(99), false);
 }
 
+{
+  // Every change is reported, and what is reported has no password and nothing done.
+  let calls = 0;
+  const q = createQueue(() => { calls += 1; });
+  const a = q.add({ input: "a", dest: "/x" }, "A", "hunter2", true);
+  const b = q.add({ input: "b" }, "B");
+  assert.equal(calls, 2);
+  q.move(b, -1); q.setState(a, "running"); q.setState(a, "stopped", "x"); q.retry(a);
+  q.setState(a, "running"); q.setState(b, "done", "ok"); q.remove(99); q.clearFinished();
+  assert.equal(calls, 9, "each real change is reported, a refused one is not");
+  q.setPassword(a, "other");
+  assert.equal(calls, 9, "a password is not something to remember");
+  const snap = q.snapshot();
+  assert.equal(JSON.stringify(snap).includes("hunter2"), false);
+  assert.equal(JSON.stringify(snap).includes("other"), false);
+  assert.equal(JSON.stringify(snap).includes('"password"'), false, "no password field at all");
+  assert.equal(snap.length, 1, "done is not kept");
+  assert.equal(snap[0].state, "stopped", "an item that was running counts as stopped");
+  assert.equal(snap[0].needs_password, true);
+  assert.equal(snap[0].job.resume, true);
+}
+
+{
+  // Coming back after a restart.
+  const q = createQueue();
+  q.restore([
+    { job: { input: "a" }, label: "A", state: "waiting", message: "", needs_password: true },
+    { job: { input: "b" }, label: "B", state: "failed", message: "Link expired" },
+    { job: { input: "c" }, label: "C", state: "running" },
+    { job: { input: "d" }, label: "D", state: "done" },
+    { label: "no job", state: "waiting" },
+    null,
+  ]);
+  assert.equal(names(q), "A,B", "only what can still run or retry comes back");
+  const [a, b] = q.items();
+  assert.equal(a.password, "");
+  assert.equal(q.lacksPassword(a.id), true, "a restored item that needs a password asks again");
+  assert.equal(q.lacksPassword(b.id), false);
+  assert.equal(b.message, "Link expired");
+  q.setPassword(a.id, "pw");
+  assert.equal(q.lacksPassword(a.id), false);
+  assert.equal(q.nextWaiting().label, "A");
+  const c = q.add({ input: "e" }, "E");
+  assert.ok(c > b.id, "new ids never repeat restored ones");
+  q.restore(undefined);
+  assert.equal(q.has(), false);
+}
+
 console.log("queue ok");

@@ -338,9 +338,8 @@ with "already exists"; `--restart` gets past it.
   run at a time already is the engine's rule, and every run is tracked under *Unfinished* as
   before. Options are captured when the item is added, so changing "More options" later does
   not change queued items.
-- Memory only, on purpose for now: persisting the list would need the same care as the
-  unfinished list for passwords (never saved). A password is kept in the item while it can
-  still run and dropped when it is done. Retry keeps it for a failed item.
+- Memory only in 0.3.0; saved from 0.3.2 (see below). A password is kept in the item while it
+  can still run and dropped when it is done. Retry keeps it for a failed item.
 - A failed item does not stop the queue; Stop does. A stopped item is "Stopped" and can be
   retried; waiting items stay waiting.
 - Tested by driving the real page script against a stubbed backend (add, reorder, remove,
@@ -352,3 +351,23 @@ with "already exists"; `--restart` gets past it.
   `HKCU\Software\Classes\AppUserModelId\<identifier>` (DisplayName), removed on uninstall.
   `installer/verify.ps1` checks the key and that `tauri.conf.json` still has the same
   identifier. Cause found by reading the plugin source, not by seeing a toast on a desktop.
+
+## Saving the queue (0.3.2, 2026-12-12)
+
+- `queue.js` reports every real change (`onChange`) and `main.js` sends `queue.snapshot()` to the
+  `queue_save` command; `queue_load` gives it back before the first screen. The Rust side is
+  `crates/zs-app/src/queue.rs` (`SavedQueue`): it stores a list of `{ job, label, state,
+  message, needs_password }` in `queue.json` through the same private writer as the unfinished
+  list (`write_private`: temp file, rename, mode 0600 on unix).
+- Job is kept as JSON and checked by deserializing it into `Job` on the way in and out, so a
+  damaged or hand-edited file can only drop items, never run something odd. A `password` key is
+  removed on both sides, and `needs_password` tells the window to ask again. At most 200 items.
+- Only `waiting`, `failed` and `stopped` are kept. `running` becomes `stopped` in the snapshot:
+  the program may have been closed mid-run, and the run's own progress is under Unfinished.
+- A restored item that needs a password and has none is not run: it is marked failed with a
+  note ("type it in the list, then Retry") and the queue goes on with the others.
+- Tests: Rust unit tests for the store (round trip, no password in the file, bad items
+  dropped, damaged file, size cap, file mode), `queue.test.js` for snapshot/restore, and a
+  scripted run of the real page against a stub backend (restore, missing password, Retry,
+  what gets saved). Not run on Windows by hand.
+

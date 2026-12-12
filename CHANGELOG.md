@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2 (2026-12-12)
+
+- **The queue is saved.** Closing ZipStream no longer loses the items that were waiting. The
+  queue is written after every change to `queue.json` next to the unfinished list (readable only
+  by you). What is done is not kept; a failed or stopped item stays so it can be retried; an item
+  that was running when the program closed comes back as stopped (its work is under
+  *Unfinished*, and Retry carries on from it).
+- **Passwords are still never saved.** A zip item that needs a password shows a Password box
+  in the list after a restart. If you start the queue without typing it, that item fails with
+  "Needs its password" and the others still run; type it and press Retry.
+
 ## 0.3.1 (2026-12-12)
 
 - **Fix: the pop-up notification from 0.2.9 never appeared on Windows.** Windows only shows

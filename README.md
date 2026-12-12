@@ -24,9 +24,11 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
 - **Queue.** Click **Add to queue** instead of starting, paste the next link, and so on. The
   *Queue* list on the start screen shows what waits; reorder or remove items, then **Start
   queue** runs them one after another and ends with a summary of what finished and what
-  failed. Stop ends the run and leaves the rest waiting. The queue lives in memory only: closing
-  ZipStream forgets what was still waiting (the one that was running is under *Unfinished*).
-  Passwords are kept only while an item waits and are dropped once it is done.
+  failed. Stop ends the run and leaves the rest waiting. The queue is saved after every change,
+  so it is still there after closing ZipStream (next to the unfinished list, in
+  `%APPDATA%\io.github.noclutchnoob.zipstream\queue.json`, readable only by you). A password
+  is never saved: an item that needs one shows a password box after a restart, and an item
+  without its password fails with a note instead of running.
 - **Link expired?** The app waits and tells you. Copy a fresh link for the same file, paste it
   and it continues. The new file is compared with what you already have; a different file is
   refused. The comparison samples pieces, it does not re-download everything.

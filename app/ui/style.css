@@ -204,3 +204,4 @@ fieldset {
 
 #queue { margin-bottom: 22px; }
 .rows .state { font-size: 13px; }
+.queue-password { width: 9em; flex: none; }

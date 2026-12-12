@@ -4,12 +4,14 @@
 mod explain;
 mod look;
 mod progress;
+mod queue;
 mod run;
 mod unfinished;
 
 pub use explain::{explain, Failure};
 pub use look::{look, place_in, Action, Found, Kind};
 pub use progress::{Progress, Snapshot};
+pub use queue::{QueueItem, SavedQueue};
 pub use run::{run, run_tracked, Done, Job};
 pub use unfinished::{Saved, Unfinished};
 pub use zs_engine::{init, CancellationToken};

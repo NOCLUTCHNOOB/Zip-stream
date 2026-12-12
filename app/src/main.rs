@@ -10,7 +10,8 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use zs_app::{
-    Action, CancellationToken, Done, Failure, Found, Job, Kind, Progress, Saved, Unfinished,
+    Action, CancellationToken, Done, Failure, Found, Job, Kind, Progress, QueueItem, Saved,
+    SavedQueue, Unfinished,
 };
 
 #[derive(Default)]
@@ -49,6 +50,13 @@ fn saved(app: &AppHandle) -> Result<Saved, Failure> {
     app.path()
         .app_data_dir()
         .map(|dir| Saved::new(dir.join("unfinished.json")))
+        .map_err(|_| Failure::plain("Couldn't find a folder for ZipStream's own data."))
+}
+
+fn queue_file(app: &AppHandle) -> Result<SavedQueue, Failure> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| SavedQueue::new(dir.join("queue.json")))
         .map_err(|_| Failure::plain("Couldn't find a folder for ZipStream's own data."))
 }
 
@@ -160,6 +168,20 @@ async fn new_link(state: State<'_, App>, link: String) -> Result<(), Failure> {
     }
 }
 
+/// The queue as it was when the window was last open.
+#[tauri::command]
+fn queue_load(app: AppHandle) -> Vec<QueueItem> {
+    queue_file(&app).map(|q| q.load()).unwrap_or_default()
+}
+
+/// The window sends the whole queue after every change.
+#[tauri::command]
+fn queue_save(app: AppHandle, items: Vec<QueueItem>) {
+    if let Ok(queue) = queue_file(&app) {
+        queue.save(items);
+    }
+}
+
 #[tauri::command]
 fn unfinished(app: AppHandle) -> Vec<Unfinished> {
     saved(&app).map(|s| s.list()).unwrap_or_default()
@@ -233,6 +255,8 @@ fn main() {
             new_link,
             unfinished,
             forget,
+            queue_load,
+            queue_save,
             choose_file,
             choose_folder,
             choose_destination,

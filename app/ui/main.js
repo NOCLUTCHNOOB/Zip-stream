@@ -7,7 +7,12 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 const views = ["empty", "looking", "problem", "found", "running", "result"];
 
-const queue = createQueue();   // links added to run one after another (queue.js)
+// Links added to run one after another (queue.js). Every change is saved, so the list is still
+// there after closing the program; a password is not saved.
+const queue = createQueue(saveQueue);
+function saveQueue() {
+  invoke("queue_save", { items: queue.snapshot() }).catch(() => {});
+}
 let found = null;    // what the last look returned
 let input = "";      // what it was asked about
 let asked = 0;       // to drop answers to older questions
@@ -427,11 +432,24 @@ function queueRow(item) {
   name.title = item.label;
   const state = document.createElement("div");
   state.className = "muted state";
-  state.textContent = { waiting: "Waiting", running: "Running", stopped: "Stopped" }[item.state]
-    || item.message;
+  state.textContent = item.state === "waiting" && queue.lacksPassword(item.id)
+    ? "Waiting, needs its password"
+    : { waiting: "Waiting", running: "Running", stopped: "Stopped" }[item.state] || item.message;
   state.title = state.textContent;
   text.append(name, state);
   what.append(text);
+  if (item.needsPassword && item.state !== "running" && item.state !== "done") {
+    const pw = document.createElement("input");
+    pw.type = "password";
+    pw.className = "queue-password";
+    pw.placeholder = "Password";
+    pw.autocomplete = "off";
+    pw.spellcheck = false;
+    pw.value = item.password;
+    pw.setAttribute("aria-label", `Password for ${item.label}`);
+    pw.addEventListener("input", () => queue.setPassword(item.id, pw.value));
+    what.append(pw);
+  }
   const act = (label, fn) => {
     const b = button(label, () => { fn(); renderQueue(); });
     b.setAttribute("aria-label", `${label} ${item.label}`);
@@ -461,6 +479,13 @@ async function runQueue() {
   let ran = 0;
   let stopped = false;
   for (let item = queue.nextWaiting(); item && !stopped; item = queue.nextWaiting()) {
+    // A restored item has lost its password on purpose; it has to be typed again.
+    if (queue.lacksPassword(item.id)) {
+      const message = "Needs its password: type it in the list, then Retry.";
+      queue.setState(item.id, "failed", message);
+      lines.push(`${item.label}: ${message}`);
+      continue;
+    }
     ran += 1;
     queue.setState(item.id, "running");
     begin(item.job);
@@ -565,9 +590,10 @@ $("form").addEventListener("submit", (e) => {
 });
 $("queue-add").addEventListener("click", () => {
   if (busy || !found) return;
-  const password = found.encrypted && action() === "extract" ? $("password").value : "";
+  const needsPassword = found.encrypted && action() === "extract";
   queue.add({ input, action: action(), dest: $("dest").value,
-    replace: $("replace").checked, ...options() }, found.name, password);
+    replace: $("replace").checked, ...options() }, found.name,
+  needsPassword ? $("password").value : "", needsPassword);
   home();
 });
 $("queue-start").addEventListener("click", runQueue);
@@ -607,4 +633,9 @@ listen("tauri://drag-drop", (e) => {
   if (!busy && e.payload.paths && e.payload.paths.length) look(e.payload.paths[0]);
 });
 
-invoke("initial_input").then((path) => (path ? look(path) : home()));
+// The queue from last time comes back first, so the start screen shows it.
+invoke("queue_load")
+  .then((saved) => queue.restore(saved))
+  .catch(() => {})
+  .then(() => invoke("initial_input"))
+  .then((path) => (path ? look(path) : home()));
