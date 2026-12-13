@@ -35,6 +35,33 @@ catch that. Things to know and do:
 - `unrar` (the crate) is deliberately not used: it needs the archive as a file on disk,
   which breaks the one-times-disk rule.
 
+## Password-protected RAR and the `rars` crate (0.3.6, feature `rar`)
+libarchive cannot decrypt RAR, so an archive that needs a password is decoded by `rars`
+(`crates/zs-stream/src/rar_crypt.rs`), a pure-Rust RAR decoder. Archives without a password
+never reach it. What to know:
+
+- **It is young.** `rars` 0.13.4 appeared in May 2026, is written largely with AI assistance
+  (its README says it "started as an agentic development experiment" and "could use more testing
+  at volume"), has one maintainer, and has not been independently audited. Other Rust tools
+  (`unarc-rs`, `unrars`) build on it. It is pinned by `Cargo.lock`; update it deliberately and
+  re-run the RAR tests.
+- **Memory safety.** It is Rust, so the class of bug libarchive is known for is much less
+  likely, but it contains some `unsafe` code (SIMD and memory mapping) and denies it elsewhere
+  by lint. A panic inside it would still end the run; the decode runs in the same process.
+- **Resource limits are set.** Entry count, per-file and total output, and the RAR5 dictionary
+  (2 GiB) are capped through `ArchiveReadOptions`; ZipStream's own checks (size, ratio, free
+  disk space, path sanitising, no symlinks) apply on top, because every byte still goes through
+  `zs-sink`.
+- **It is only given a password, never a path.** Names pass `sanitize_entry_path`; links are
+  skipped. The password is handed over as bytes and kept nowhere (not in logs, the journal,
+  the unfinished list or the queue file).
+- **Features are minimal:** `default-features = false, features = ["encryption"]` (no writer,
+  no rayon threads, no recovery or CJK name detection). The writer is only a dev-dependency
+  for tests.
+- **Wrong password versus damage.** RAR5 has a password check value and is refused at open.
+  RAR 2.x to 4.x have none, so the first protected file is decoded (up to 64 KiB) before
+  anything is written; a wrong password there still looks like damage to the decoder.
+
 ## Destination confinement (Part 16)
 `DestRoot` holds a `cap_std::fs::Dir` on the destination. Directories and files are created,
 chmod-ed, timestamped and removed through it, so the kernel keeps every operation inside the

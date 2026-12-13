@@ -390,6 +390,20 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-12 | 3 | A missing password is found while planning (header or a folder with the AES coder), before any data is fetched. A wrong one cannot be known earlier: with AES a wrong key gives garbage, so in an encrypted folder any decode error or CRC mismatch is reported as `WrongPassword` | Same ambiguity as 7-Zip's "Data error in encrypted file. Wrong password?"; the other choice would be calling every damaged encrypted archive "damaged" |
 | 2026-12-12 | 4 | Looking at a 7z link reads its header once (`zs_stream::sevenz::needs_password`) so the window shows the Password box up front | The retry prompt after a failure still works for everything else (RAR, odd cases) |
 
+## Passwords for RAR (0.3.6)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-13 | 1 | Password-protected RAR is decoded by the pure-Rust `rars` crate (0.13.4, Apache-2.0, `default-features = false`, feature `encryption`); everything else stays on libarchive. `rars` is an optional dependency pulled in by the `rar` feature | libarchive cannot decrypt RAR. `rars` is the only complete pure-Rust decoder (`unarc-rs` uses it; `rar` 0.4 reads only stored RAR5; `unrar` needs a file path and has a licence that bans it here) |
+| 2026-12-13 | 2 | Routing is in `zs_stream::rar::extract_rar_from`: the first bytes decide (`rar_scan::head_encrypted`). Encrypted and no password: `PasswordRequired`. Password given and not known to be plain: `rars`, over random access. A password for a plain archive is ignored | One entry point; the window already shows the Password box from `Found.encrypted` |
+| 2026-12-13 | 3 | `rars` needs `Read + Seek`, so the new path needs a range-capable link or a local file; a link without ranges gets "download the file first". The engine passes a local file's range source next to its stream (`Route::Rar(outcome, Some(source))`) | RAR4/5 headers sit between the data, so a forward-only stream cannot be parsed up front; staging the whole archive would break the one-times-disk rule |
+| 2026-12-13 | 4 | `ReadAhead` reads small windows (256 KiB) while headers are parsed and switches to large windows (the configured block size, at least 1 MiB) with up to 8 fetched ahead once extraction starts | Parsing seeks across the archive, so large windows would download it once for nothing; extraction is sequential and one connection would be slow |
+| 2026-12-13 | 5 | The writer side uses `Archive::extract_to_with_options` (callback per file), so solid archives are decoded once in order. Files go through `DestRoot`/`EntryWriter`, names through `sanitize_entry_path`, links are skipped with a warning, and `Meter`/`LimitTracker` apply as for every format | One set of safety checks; no per-file `open_member`, which would be quadratic for solid archives |
+| 2026-12-13 | 6 | Resume is file level, with the same journal header as the libarchive path (container `rar`, entries 0, plan CRC 0), so a run can be continued on either path | A local file with an empty first chunk starts on the libarchive path and fails there; the next run must not call that "a different archive" |
+| 2026-12-13 | 7 | The first protected file is decoded for up to 64 KiB before anything is written; a truncated archive (`Archive::truncation`) is refused | RAR 2.x to 4.x have no password check value, and the decoder otherwise extracts what is left of a cut archive without saying so |
+| 2026-12-13 | 8 | The test archives: real ones from rarfile 4.5 (RAR2, RAR3/4, RAR5, with and without header encryption, BLAKE2sp) for interoperability, plus archives written with `rars`'s own writer (dev-dependency, `write` feature) for size, solid, unicode, resume and damage | No `rar` tool; the writer and reader share a library, so the real archives are what proves compatibility |
+| 2026-12-13 | 9 | The libarchive path now answers an encrypted archive with `PasswordRequired` instead of `Unsupported("encrypted")` | The window can ask for the password and retry; with a password the retry takes the new path |
+
 ## RAR in the Windows release (0.3.5)
 
 | Date | # | Decision | Why |

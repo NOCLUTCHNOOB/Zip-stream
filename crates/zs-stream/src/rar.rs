@@ -397,9 +397,7 @@ pub fn extract_rar_blocking<R: Read>(reader: R, ctx: &mut RarCtx<'_>) -> Result<
         .map(|s| (s.encrypted, !s.ended && !s.lost))
         .unwrap_or((false, false));
     match result {
-        Err(Error::Corrupt(_) | Error::Unsupported(_)) if encrypted => {
-            Err(Error::Unsupported("encrypted".into()))
-        }
+        Err(Error::Corrupt(_) | Error::Unsupported(_)) if encrypted => Err(Error::PasswordRequired),
         // libarchive 3.8.10+ cannot open a RAR4 archive without seeking from its end, and its
         // error text then names an unrelated format. Say what is actually going on.
         Err(Error::Corrupt(m)) if !seekable_end && rar4 && m.contains("7-Zip header") => {
@@ -568,6 +566,21 @@ fn run_entries<R: Read + Seek>(
 
 /// Extracts a RAR archive from a probed source. See the module notes.
 pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<ExtractReport> {
+    extract_rar_from(outcome, None, opts).await
+}
+
+/// As [`extract_rar`]. `seekable` is random access to the same bytes when the caller has it
+/// (a file on this computer, whose `outcome` is only a stream).
+///
+/// An archive that needs a password cannot go through libarchive, which cannot decrypt RAR:
+/// it is decoded by [`crate::rar_crypt`], which needs random access. Without a password such an
+/// archive is refused with `PasswordRequired`; a password given for an archive that is not
+/// encrypted is ignored.
+pub async fn extract_rar_from(
+    outcome: ProbeOutcome,
+    seekable: Option<Arc<dyn zs_core::RangeSource>>,
+    opts: ExtractOptions,
+) -> Result<ExtractReport> {
     ensure_utf8_locale();
     opts.cfg.validate()?;
     let container = match &outcome {
@@ -580,6 +593,47 @@ pub async fn extract_rar(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<
             "{container:?} is not a RAR archive"
         )));
     }
+    // What the first bytes say (`None`: not enough to tell, e.g. a local file's empty first chunk).
+    let mut enc = match &outcome {
+        ProbeOutcome::Ranged { head, .. } => crate::rar_scan::head_encrypted(head),
+        ProbeOutcome::NoRange { first_chunk, .. } => crate::rar_scan::head_encrypted(first_chunk),
+    };
+    if enc.is_none() {
+        if let Some(source) = &seekable {
+            enc = crate::rar_crypt::head_verdict(&**source).await;
+        }
+    }
+    let has_password = opts.password.is_some();
+    if enc == Some(true) && !has_password {
+        return Err(Error::PasswordRequired);
+    }
+    if has_password && enc != Some(false) {
+        match outcome {
+            ProbeOutcome::Ranged { source, .. } => {
+                return crate::rar_crypt::extract_rar_encrypted(Arc::new(source), opts).await;
+            }
+            ProbeOutcome::NoRange { .. } if seekable.is_some() => {
+                if let Some(source) = seekable {
+                    return crate::rar_crypt::extract_rar_encrypted(source, opts).await;
+                }
+            }
+            ProbeOutcome::NoRange { .. } if enc == Some(true) => {
+                return Err(Error::Unsupported(
+                    "a password-protected RAR archive needs a server that supports range \
+                     requests; download the file first, then extract the saved file"
+                        .into(),
+                ));
+            }
+            // Not known to be protected and no random access: the plain reader, which asks for
+            // a password itself if it turns out to need one.
+            ProbeOutcome::NoRange { .. } => {}
+        }
+        return extract_rar_stream(outcome, opts).await;
+    }
+    extract_rar_stream(outcome, opts).await
+}
+
+async fn extract_rar_stream(outcome: ProbeOutcome, opts: ExtractOptions) -> Result<ExtractReport> {
     let compressed = Arc::new(AtomicU64::new(0));
     let source_err: SourceError = Arc::default();
     let taps = Taps {

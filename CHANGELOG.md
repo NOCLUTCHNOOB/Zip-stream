@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.6 (2026-12-13)
+
+- **Passwords for RAR.** A password-protected RAR4 or RAR5 archive (including old RAR 2.x and
+  archives that hide their file names) extracts when you give the password: the window shows the
+  Password box as soon as you paste the link or choose the file, and the command line takes
+  `--password` or `ZS_PASSWORD`. A missing password is reported before anything is written; a
+  wrong one is reported before any file is written for RAR5, and after the first protected file
+  has been decoded for older RAR versions.
+  - libarchive cannot decrypt RAR, so these archives are decoded by a second, pure-Rust decoder
+    (the `rars` crate). Archives without a password still use libarchive, and a password given
+    for an archive that is not encrypted is ignored. See `docs/SECURITY.md` for the new
+    dependency.
+  - The decoder needs random access: it works for a link whose server supports range requests
+    and for a file on this computer. A server without range support gets a message to download
+    the file first and then extract the saved file. Bigger pieces are fetched ahead, several at a
+    time.
+  - A stopped run keeps its finished files, as before; the file in progress starts again.
+  - Only archives that are encrypted from their first file are noticed up front; one that is
+    protected only further in asks for the password when it reaches that file.
+  - Still not supported: multi-volume RAR archives, and RAR for the Linux and macOS downloads
+    (build with `--features rar`).
+
 ## 0.3.5 (2026-12-12)
 
 - **RAR is built into the Windows installer.** The program and the window open RAR4 and RAR5

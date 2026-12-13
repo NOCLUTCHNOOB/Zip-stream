@@ -111,14 +111,18 @@ Supported RAR input: stored and compressed RAR4/RAR5, solid RAR5, unicode names,
 sequential stream (ordered parallel block fetching on servers with ranges, no entry
 parallelism; an interrupted run keeps its finished files but reads the archive again from its
 start). Symlinks, hard links and file copies are skipped with a warning.
-Encrypted and multi-volume RAR archives are refused (libarchive cannot decrypt RAR). See `docs/SECURITY.md` for the C-library risk.
+Multi-volume RAR archives are refused. A password-protected RAR is decoded by a second,
+pure-Rust decoder instead of libarchive (see Passwords below and `docs/SECURITY.md`).
 
-Passwords: a zip protected with a password (ZipCrypto, or WinZip AES-128/192/256) or a 7z protected
-with AES-256 (also when its file list is hidden) extracts when you give the password: the window shows a Password box, the command line takes `--password` or the
+Passwords: a zip protected with a password (ZipCrypto, or WinZip AES-128/192/256), a 7z protected
+with AES-256 (also when its file list is hidden) or a RAR (RAR 2.x to RAR5, also with hidden file
+names) extracts when you give the password: the window shows a Password box, the command line takes `--password` or the
 `ZS_PASSWORD` environment variable (safer, because other programs can read arguments). A wrong
 or missing password is reported before anything is downloaded or written. The password is used
 for one run and never saved. A protected file that is stopped starts again from its beginning
 (finished files are kept). A wrong 7z password cannot be told apart from damaged data until a file
 fails its checksum, so it is reported once the first file has been read. Not supported: strong
-(certificate) zip encryption, passwords for RAR (the RAR library, libarchive, cannot decrypt),
-and protected zips on servers without range support (download first, then extract).
+(certificate) zip encryption, and protected zips, 7z and RAR archives on servers without range
+support (download first, then extract the saved file). A protected RAR needs random access, so it
+is read in big pieces fetched ahead (not one stream); a wrong RAR password is reported before
+anything is written for RAR5, and after the first protected file is decoded for older RAR.

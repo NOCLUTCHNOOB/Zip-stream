@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -44,6 +44,8 @@ zstd = "0.13"
 cap-std = "4"
 same-file = "1"
 compress-tools = { version = "0.16.2", default-features = false }
+# Pure-Rust RAR decoder, used only for password-protected RAR (libarchive cannot decrypt it).
+rars = { version = "0.13.4", default-features = false, features = ["encryption"] }
 
 zs-core = { path = "crates/zs-core" }
 zs-net = { path = "crates/zs-net" }

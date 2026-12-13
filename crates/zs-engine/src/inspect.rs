@@ -45,6 +45,9 @@ pub struct Inspection {
     /// A 7z archive whose header or data needs a password (only checked for a local 7z or one
     /// on a server with ranges).
     pub sevenz_encrypted: bool,
+    /// A RAR archive that starts with encrypted headers or an encrypted file (read from the
+    /// first bytes, so a file that is protected only further in is not noticed).
+    pub rar_encrypted: bool,
     /// HTTP requests made, including the probe (0 for a local file).
     pub requests: u64,
 }
@@ -87,6 +90,7 @@ impl Opened {
             last_modified: None,
             zip: None,
             sevenz_encrypted: false,
+            rar_encrypted: false,
             requests: u64::from(!local),
         };
         let source: Arc<dyn RangeSource> = match self.origin {
@@ -100,7 +104,18 @@ impl Opened {
                 Arc::new(source)
             }
             Origin::File(a) => a.source,
-            Origin::Link { .. } => return out,
+            #[cfg_attr(not(feature = "rar"), allow(unused_variables))]
+            Origin::Link {
+                outcome: ProbeOutcome::NoRange { first_chunk, .. },
+                ..
+            } => {
+                #[cfg(feature = "rar")]
+                if matches!(container, Container::Rar4 | Container::Rar5) {
+                    out.rar_encrypted =
+                        zs_stream::rar_scan::head_encrypted(&first_chunk) == Some(true);
+                }
+                return out;
+            }
         };
         if container == Container::Zip {
             let counting = Counting {
@@ -121,6 +136,18 @@ impl Opened {
                 zs_stream::sevenz::needs_password(counting.clone(), &self.cfg).await;
             if !local {
                 out.requests += counting.n.load(Ordering::SeqCst);
+            }
+        } else if matches!(container, Container::Rar4 | Container::Rar5) {
+            #[cfg(feature = "rar")]
+            {
+                let counting = Counting {
+                    inner: source,
+                    n: AtomicU64::new(0),
+                };
+                out.rar_encrypted = zs_stream::rar_crypt::encrypted(&counting).await;
+                if !local {
+                    out.requests += counting.n.load(Ordering::SeqCst);
+                }
             }
         }
         out

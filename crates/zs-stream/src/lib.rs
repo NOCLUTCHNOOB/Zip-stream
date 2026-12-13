@@ -11,6 +11,8 @@ pub mod parallel;
 #[cfg(feature = "rar")]
 pub mod rar;
 #[cfg(feature = "rar")]
+pub mod rar_crypt;
+#[cfg(feature = "rar")]
 pub mod rar_scan;
 pub mod run;
 pub mod sevenz;
@@ -22,7 +24,7 @@ pub mod zip_stream;
 pub mod zstd_seekable;
 
 #[cfg(feature = "rar")]
-pub use rar::extract_rar;
+pub use rar::{extract_rar, extract_rar_from};
 pub use run::{extract_stream, extract_stream_versioned};
 pub use sevenz::extract_sevenz;
 pub use single::{single_file_name, single_name};

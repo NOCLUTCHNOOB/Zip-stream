@@ -247,7 +247,7 @@ async fn describe(opened: Opened, kind: Kind, name: String) -> Result<Found, Fai
             }
             Some(Err(e)) => why_not = Some(explain(&e).message),
             None => {
-                found.encrypted = seen.sevenz_encrypted;
+                found.encrypted = seen.sevenz_encrypted || seen.rar_encrypted;
                 found.actions.push(Action::Extract);
             }
         }

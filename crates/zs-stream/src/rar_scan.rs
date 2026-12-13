@@ -61,6 +61,25 @@ impl Shared {
     }
 }
 
+/// What the first bytes of a file say about encryption: `Some(true)` when a file or the
+/// headers are encrypted, `Some(false)` when a plain file header (or the end) came first, and
+/// `None` when `head` is not RAR or stops before it tells.
+pub fn head_encrypted(head: &[u8]) -> Option<bool> {
+    if !(head.starts_with(SIG5) || head.starts_with(SIG4)) {
+        return None;
+    }
+    let shared: SharedScan = Arc::default();
+    Scan::new(shared.clone()).feed(head);
+    let g = shared.lock().ok()?;
+    if g.encrypted {
+        Some(true)
+    } else if !g.pending.is_empty() || g.ended {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 enum Next {
     /// The size of the data area after the header (0 for none).
     Data(u64),

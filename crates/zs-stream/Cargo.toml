@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # RAR through the system libarchive (C library; the default build has no C dependency
 # besides liblzma).
-rar = ["dep:compress-tools"]
+rar = ["dep:compress-tools", "dep:rars"]
 
 [dependencies]
 zs-core.workspace = true
@@ -29,9 +29,12 @@ zstd.workspace = true
 liblzma.workspace = true
 sevenz-rust2.workspace = true
 compress-tools = { workspace = true, optional = true }
+rars = { workspace = true, optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "zstd"] }
 
 [dev-dependencies]
+# Writes password-protected RAR archives for the tests (the real `rar` tool is not available).
+rars = { workspace = true, features = ["write"] }
 async-trait.workspace = true
 zs-testkit.workspace = true
 tempfile = "3"

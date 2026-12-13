@@ -59,8 +59,10 @@ enum Route {
         /// Version of a local file, for resume; servers send their own.
         version: Option<String>,
     },
+    /// The stream, plus random access to the same bytes for a local file (a password-protected
+    /// RAR needs it; the stream is for everything else).
     #[cfg(feature = "rar")]
-    Rar(ProbeOutcome),
+    Rar(ProbeOutcome, Option<Arc<dyn RangeSource>>),
 }
 
 /// An archive that can be extracted, planned but with nothing written yet.
@@ -146,7 +148,7 @@ impl Opened {
             Origin::Link { outcome, .. }
                 if matches!(container, Container::Rar4 | Container::Rar5) =>
             {
-                (Route::Rar(outcome), None)
+                (Route::Rar(outcome, None), None)
             }
             Origin::Link { url, outcome } => {
                 let route = Route::Stream {
@@ -171,7 +173,9 @@ impl Opened {
                         };
                         match container {
                             #[cfg(feature = "rar")]
-                            Container::Rar4 | Container::Rar5 => Route::Rar(outcome),
+                            Container::Rar4 | Container::Rar5 => {
+                                Route::Rar(outcome, Some(a.source.clone()))
+                            }
                             _ => {
                                 let file_name = a.path.file_name().unwrap_or_default();
                                 Route::Stream {
@@ -254,7 +258,9 @@ impl ExtractJob {
                 version,
             } => zs_stream::extract_stream_versioned(outcome, name, version, opts).await,
             #[cfg(feature = "rar")]
-            Route::Rar(outcome) => zs_stream::rar::extract_rar(outcome, opts).await,
+            Route::Rar(outcome, seekable) => {
+                zs_stream::rar::extract_rar_from(outcome, seekable, opts).await
+            }
         };
         match result {
             // Nothing is remote here: say what actually happened.

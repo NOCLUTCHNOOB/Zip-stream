@@ -212,8 +212,13 @@ fn a_symlink_followed_by_a_file_through_it_cannot_escape() {
 
 #[test]
 fn encrypted_and_multi_volume_archives_are_unsupported() {
+    // libarchive cannot decrypt RAR; it only notices that a password is needed.
     let o = run_bytes(fixture("rar5_encrypted.rar"), Config::default());
-    assert!(matches!(o.result, Err(Error::Unsupported(ref m)) if m == "encrypted"));
+    assert!(
+        matches!(o.result, Err(Error::PasswordRequired)),
+        "{:?}",
+        o.result
+    );
     assert!(o.tree().is_empty());
 
     let o = run_bytes(fixture("rar5_volume1.rar"), Config::default());

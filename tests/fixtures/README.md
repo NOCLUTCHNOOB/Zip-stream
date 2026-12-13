@@ -13,6 +13,11 @@ sizes, CRC32 and text.
 | `rar5_solid.rar` | RAR5, solid, compressed | rarfile `rar5-solid.rar` |
 | `rar5_tree.rar` | RAR5, two files in two directories | compress-tools 0.16.1 `tests/fixtures/tree.rar` |
 | `rar5_encrypted.rar` | RAR5, files encrypted with a password | rarfile `rar5-psw.rar` |
+| `rar5_encrypted_headers.rar` | RAR5, file names and data encrypted (password `password`) | rarfile `rar5-hpsw.rar` |
+| `rar5_encrypted_blake2.rar` | RAR5, data encrypted, BLAKE2sp checksum (password `password`) | rarfile `rar5-psw-blake.rar` |
+| `rar4_encrypted.rar` | RAR 3/4 (v2.9), data encrypted, two empty files (password `password`) | rarfile `rar3-comment-psw.rar` |
+| `rar4_encrypted_headers.rar` | RAR 3/4, headers and data encrypted (password `password`) | rarfile `rar3-comment-hpsw.rar` |
+| `rar2_encrypted.rar` | RAR 2.0, data encrypted, two 7-byte files (password `password`) | rarfile `rar202-comment-psw.rar` |
 | `rar5_volume1.rar` | first volume of a multi-volume RAR5 set | rarfile `rar5-vols.part1.rar` |
 | `rar5_symlinks.rar` | RAR5 with two symlinks and one file | rarfile `rar5-symlink-unix.rar` |
 | `rar5_hardlinks.rar` | RAR5 with two hard links to one file | rarfile `rar5-hlink.rar` |

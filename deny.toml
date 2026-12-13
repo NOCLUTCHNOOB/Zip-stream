@@ -1,6 +1,7 @@
 # cargo-deny: licences, advisories, bans and sources.
 [graph]
-all-features = false
+# The optional RAR dependencies (libarchive binding, rars) are checked too.
+all-features = true
 
 [advisories]
 version = 2

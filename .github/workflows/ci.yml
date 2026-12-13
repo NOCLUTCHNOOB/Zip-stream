@@ -89,7 +89,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./installer/vcpkg-libarchive.ps1
-      - run: cargo clippy -p zs-stream -p zs-engine -p zs-cli --all-targets --features zs-stream/rar,zs-engine/rar,zs-cli/rar -- -D warnings
+      - run: cargo clippy -p zs-stream -p zs-engine -p zs-cli -p zs-app --all-targets --features zs-stream/rar,zs-engine/rar,zs-cli/rar,zs-app/rar -- -D warnings
       - name: Show libarchive version and read a RAR4 fixture with bsdtar
         if: runner.os == 'macOS'
         continue-on-error: true
@@ -99,7 +99,7 @@ jobs:
           "$(brew --prefix libarchive)/bin/bsdtar" -tvf tests/fixtures/rar4_stored.rar
           xxd tests/fixtures/rar4_stored.rar | head -3
           locale; ls /usr/share/locale | grep -i utf || true
-      - run: cargo test -p zs-stream -p zs-engine -p zs-cli --features zs-stream/rar,zs-engine/rar,zs-cli/rar --no-fail-fast
+      - run: cargo test -p zs-stream -p zs-engine -p zs-cli -p zs-app --features zs-stream/rar,zs-engine/rar,zs-cli/rar,zs-app/rar --no-fail-fast
   fuzz:
     # The fuzz targets are their own workspace and no other job builds them.
     runs-on: ubuntu-latest
