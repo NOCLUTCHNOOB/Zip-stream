@@ -42,9 +42,11 @@ window. It offers what makes sense: **Download and extract**, **Download only**,
   "More options" in the window also has the number of connections and a speed limit
   (`--connections` and `--max-speed` on the command line). Small files and tar
   archives start again. A 7z or RAR archive keeps its finished files: a 7z folder whose files
-  are all done is not downloaded again, and in a solid 7z folder or a RAR archive the finished
-  files are read through but not written again, so the part of the archive before the file you
-  stopped at is downloaded again. The file that was in progress starts again.
+  are all done is not downloaded again. A big 7z folder that is stored or compressed with LZMA2 in
+  blocks (7-Zip's multi-thread default) also continues from the last block start before you
+  stopped, about 16 MB or less behind, without fetching what came before. Any other 7z folder,
+  and every RAR archive, is read again from its start: finished files are read through but not
+  written again, and the file that was in progress starts again.
 - The links of unfinished runs are kept in a file only your user can read
   (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).
 
@@ -76,8 +78,8 @@ the optional `rar` feature. Servers without range support work too (one stream, 
 
 Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,
 `--restart` (start over, overwriting files with the same names), `--no-space-check`. An
-interrupted run resumes where it stopped (a big zip file continues inside the file; 7z, RAR and
-tar keep their finished files). Without `--restart`
+interrupted run resumes where it stopped (a big zip file continues inside the file, so does a big stored or
+block-compressed 7z folder; other 7z folders, RAR and tar keep their finished files). Without `--restart`
 your existing files are not overwritten. Never created: symlinks, hard links, files outside the target,
 setuid bits. See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/BENCH.md`, and
 `docs/TRACEABILITY.md` for what is tested and what is not.

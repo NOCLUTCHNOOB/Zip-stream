@@ -5,15 +5,16 @@
 pub mod folder;
 pub mod plan;
 pub mod remote_seek;
+pub mod resume;
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinSet;
-use zs_core::{Error, ProgressEvent, ProgressSink, RangeSource, Result};
+use zs_core::{ByteRange, Error, ProgressEvent, ProgressSink, RangeSource, Result};
 use zs_reader::{ConnectionGate, OrderedRangeReader, ReaderParams};
 use zs_sink::{ensure_space, DestRoot};
 use zs_zip::units::memory_plan;
@@ -22,6 +23,7 @@ use zs_zip::{CountingSource, ExtractOptions, ExtractReport};
 use crate::earlier::{self, Earlier};
 use folder::{run_folder, Buffered, FolderCtx, ForwardSeek};
 use plan::{build_plan, plan_crc, read_archive, sz_password, FolderPlan, Kind};
+use resume::{method_of, run_resumable, select_start, Method, ResumeCtx, Start};
 
 fn join_error(e: tokio::task::JoinError) -> Error {
     Error::Io(std::io::Error::other(format!("task failed: {e}")))
@@ -48,9 +50,10 @@ pub async fn needs_password(source: Arc<dyn RangeSource>, cfg: &zs_core::Config)
 ///
 /// With `opts.journal` set, files a run finishes are recorded, and a later run keeps them: a
 /// folder whose files are all finished is not downloaded at all, and in a folder that is only
-/// partly finished the finished files are decoded through but not written again (a solid
-/// folder cannot be entered in the middle). A file that was being written when the run
-/// stopped starts again.
+/// partly finished the finished files are decoded through but not written again. A big
+/// folder compressed with LZMA2 (where 7-Zip left restart points) or not compressed at all
+/// also saves its position as it goes, and a later run carries on from there (see `resume`).
+/// Any other file that was being written when the run stopped starts again.
 pub async fn extract_sevenz(
     src: Arc<dyn RangeSource>,
     opts: ExtractOptions,
@@ -190,13 +193,58 @@ async fn extract_planned(
         let mut files = f.files.iter().filter(|fe| fe.kind == Kind::File).peekable();
         files.peek().is_some() && files.all(|fe| finished.contains(&fe.index))
     };
-    let skipped_pack: u64 = plan
+    let mut skipped_pack: u64 = plan
         .folders
         .iter()
         .filter(|f| all_done(f))
         .map(|f| f.pack_range.len())
         .sum();
-    if !finished.is_empty() {
+
+    // Folders that can be continued, and where an earlier run left each of them.
+    let taken: Arc<HashSet<String>> = Arc::new(
+        plan.folders
+            .iter()
+            .flat_map(|f| f.files.iter())
+            .chain(plan.empty_files.iter())
+            .map(|fe| fe.rel.to_unix_string().to_lowercase())
+            .collect(),
+    );
+    let methods: HashMap<usize, Method> = plan
+        .folders
+        .iter()
+        .filter(|f| !all_done(f))
+        .filter_map(|f| method_of(f, &plan.archive, opts.cfg.checkpoint_min).map(|m| (f.index, m)))
+        .collect();
+    let starts: Arc<HashMap<usize, Start>> = Arc::new(if earlier.saved().is_empty() {
+        HashMap::new()
+    } else {
+        let jobs: Vec<(FolderPlan, Method)> = plan
+            .folders
+            .iter()
+            .filter_map(|f| methods.get(&f.index).map(|m| (f.clone(), *m)))
+            .collect();
+        let (root, finished, taken, saved) = (
+            root.clone(),
+            finished.clone(),
+            taken.clone(),
+            earlier.saved().clone(),
+        );
+        // Reads back the files' saved parts to check them: not on an async thread.
+        tokio::task::spawn_blocking(move || {
+            let mut found = HashMap::new();
+            for (folder, method) in jobs {
+                if let Some(s) = select_start(&folder, method, &saved, &finished, &root, &taken)? {
+                    found.insert(folder.index, s);
+                }
+            }
+            Ok::<_, Error>(found)
+        })
+        .await
+        .map_err(join_error)??
+    });
+    let continued: u64 = starts.values().map(|s| s.c).sum();
+    skipped_pack += continued;
+    if !finished.is_empty() || continued > 0 {
         report.files += finished.len() as u64;
         report.resumed_files = finished.len() as u64;
         report.resumed_bytes = finished_bytes;
@@ -245,9 +293,15 @@ async fn extract_planned(
             first_err = Some(Error::Cancelled);
             break;
         }
-        let blocks = folder.pack_range.len().div_ceil(opts.cfg.block_size.max(1)) as usize;
+        // From a saved position on, only the rest of the packed stream is fetched.
+        let start = starts.get(&folder.index).cloned();
+        let range = ByteRange::new(
+            folder.pack_range.start + start.as_ref().map_or(0, |s| s.c),
+            folder.pack_range.end,
+        );
+        let blocks = range.len().div_ceil(opts.cfg.block_size.max(1)) as usize;
         let params = ReaderParams {
-            range: folder.pack_range,
+            range,
             block_size: opts.cfg.block_size,
             window_blocks: mem.window_blocks.min(blocks.max(2)),
             workers: opts.cfg.connections.min(blocks).max(1),
@@ -256,7 +310,9 @@ async fn extract_planned(
             steal: false,
         };
         let reader = OrderedRangeReader::spawn(source.clone(), params, gate.clone(), child.clone());
-        let (root, progress, archive, handle, earlier, finished, password) = (
+        let method = methods.get(&folder.index).copied();
+        let every = opts.cfg.checkpoint_every;
+        let (root, progress, archive, handle, earlier, finished, password, taken) = (
             root.clone(),
             opts.progress.clone(),
             archive.clone(),
@@ -264,6 +320,7 @@ async fn extract_planned(
             earlier.clone(),
             finished.clone(),
             password.clone(),
+            taken.clone(),
         );
         set.spawn(async move {
             tokio::task::spawn_blocking(move || {
@@ -278,6 +335,12 @@ async fn extract_planned(
                         earlier: Some(earlier.as_ref()),
                         finished: &finished,
                         password: &password,
+                        resume: method.map(|method| ResumeCtx {
+                            method,
+                            start: start.as_ref(),
+                            taken: &taken,
+                            every,
+                        }),
                     },
                 )
             })
@@ -347,7 +410,9 @@ fn decode_folder<R: Read>(folder: &FolderPlan, pack: R, ctx: &FolderCtx<'_>) -> 
         counted: &counted,
         pending: 0,
     };
-    let out = if folder.random_access {
+    let out = if let Some(rc) = &ctx.resume {
+        run_resumable(folder, pack, ctx, rc)?
+    } else if folder.random_access {
         let mut data = Vec::new();
         pack.read_to_end(&mut data)
             .map_err(zs_zip::decode::io_to_error)?;
@@ -364,8 +429,14 @@ fn decode_folder<R: Read>(folder: &FolderPlan, pack: R, ctx: &FolderCtx<'_>) -> 
             ctx,
         )?
     };
-    // Whatever the decoder never pulled through the reader still counts as fetched.
-    let rest = folder.pack_range.len().saturating_sub(counted.get());
+    // Whatever the decoder never pulled through the reader still counts as fetched. A folder
+    // continued from a saved position only fetched what comes after it.
+    let skipped = ctx.resume.as_ref().and_then(|r| r.start).map_or(0, |s| s.c);
+    let rest = folder
+        .pack_range
+        .len()
+        .saturating_sub(skipped)
+        .saturating_sub(counted.get());
     if rest > 0 {
         ctx.progress.on_event(ProgressEvent::BytesFetched(rest));
     }

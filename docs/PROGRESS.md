@@ -98,7 +98,7 @@ See "Where things stand" at the end of this file.
 - Next step: run the nightly fuzz workflow once (Actions -> nightly -> Run workflow), then tag `v0.1.0`.
 - Nightly fuzz (manual run #3, 2026-12-06): 7 of 8 targets ran 10 minutes with no crash, hang or oversized allocation (find_eocd, parse_central, read_local_header, sanitize_entry_path, sniff, xz_index, zstd_table). `sevenz_plan` failed on its first input because the harness called `spawn_blocking` outside the runtime (harness bug, fixed); it has not yet had a clean 10-minute run. Earlier nightly failures were workflow bugs (rust-toolchain.toml overriding nightly; relative seed path).
 
-### Where things stand (2026-12-13, v0.3.6 on main) — read this and the section below first in a new session
+### Where things stand (2026-12-14, v0.3.7 on main) — read this and the section below first in a new session
 - Released: v0.1.0, v0.1.1 (zip Zstandard), v0.1.2 (Windows setup wizard only, `SHA256SUMS.txt`). v0.1.3 is on `main` and CI is green; the owner still has to create tag `v0.1.3` and the release in the GitHub UI (tag pushes from the agent are refused with HTTP 403).
 - 0.1.3 fixed the progress display: bytes are counted while large zip entries and 7z folders download (before, they counted only on completion, so speed/ETA looked far too low).
 - Open question: real download speed against `tunnel5.dlproxy.uk` links vs FDM (~10 MB/s). Not measured. Plan: `zipstream get "<url>" t.zip --connections 8/16/32`, then `extract --connections 16`, with `-vv`. Scheduling is pull-based (a free connection takes the next unclaimed 4 MiB block; units are in archive order; tail-stealing only when nothing is left to claim). Idea, not built: start the largest entries first.
@@ -123,8 +123,9 @@ See "Where things stand" at the end of this file.
 - 0.3.3 (2026-12-12): 7z and RAR keep their finished files after a restart (`crates/zs-stream/src/earlier.rs`, tests in `crates/zs-stream/tests/{sevenz,rar}.rs`); a finished 7z folder is not fetched again, the file in progress starts again. Not run on a real archive over the network or on Windows; no independent review. The pop-up (0.3.1) and the saved queue (0.3.2) were confirmed working by the owner.
 - 0.3.2 (2026-12-12): the queue is saved across restarts (`queue.json`, `crates/zs-app/src/queue.rs`); passwords are still never saved.
 - 0.3.1 (2026-12-12): fix for the pop-up not showing on Windows: the installer registers the notification name (AppUserModelID). Not yet confirmed on a real PC.
+- 0.3.7 (2026-12-14): continuing inside a big stored or block-compressed LZMA2 7z folder (`crates/zs-stream/src/sevenz/resume.rs`, tests in `tests/sevenz_continue.rs`); see DECISIONS "Continuing inside a big 7z folder". Not tried on a real 7-Zip archive or a real network: the test archives come from the Rust 7z writer with independent LZMA2 blocks.
 - 0.3.0 (2026-12-11): a download queue in the window (`app/ui/queue.js`, `runQueue` in `main.js`), in memory only; see DECISIONS "Queue".
 - 0.2.9 (2026-12-11): a pop-up notification when a run ends in the background (`tauri-plugin-notification`); not seen working on any desktop, only built.
 - App checks: `cd app && cargo fmt && cargo clippy --all-targets -- -D warnings`.
-- Possible next: code signing, RAR in the Linux/macOS downloads (static libarchive), continuing inside a big 7z/RAR file, an independent review of the resume and password work.
-- Known gaps: no strong zip encryption, no multi-volume RAR, a protected RAR needs range support or a local file, release builds lack RAR, 7z and RAR resume only at file level (the file in progress starts again).
+- Possible next: code signing, RAR in the Linux/macOS downloads (static libarchive), continuing inside a big RAR file (needs a different decoder or its own stored-entry path), 7z folders with a single LZMA2 stream, an independent review of the resume and password work.
+- Known gaps: no strong zip encryption, no multi-volume RAR, a protected RAR needs range support or a local file, release builds lack RAR, RAR resumes only at file level, and so does a 7z folder that is not stored or block-compressed LZMA2 (the file in progress starts again).

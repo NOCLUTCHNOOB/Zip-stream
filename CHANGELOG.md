@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.7 (2026-12-14)
+
+- **Continuing inside a big 7z folder.** A 7z folder of 16 MB or more that is stored without
+  compression, or compressed with LZMA2 in independent blocks (what 7-Zip's multi-thread
+  compressor writes, one every few hundred MB), now saves its position about every 16 MB. After a
+  restart the run checks the half-written file against the saved length and CRC, fetches only the
+  rest of the packed data, and carries on, so neither the files before the place nor the data
+  before it are downloaded again. Before, a solid folder was read again from its start.
+  - Not covered, so these start the folder again as before: a single LZMA2 stream with no block
+    restarts (7-Zip with one thread), plain LZMA, PPMd, BZip2, filters such as BCJ, and
+    encrypted folders. The file being written at the restart point loses at most one block.
+  - **RAR is unchanged.** libarchive can only read forward and the `rars` decoder offers no
+    saved state, so a compressed RAR file cannot continue inside itself.
+  - While such a folder runs, its files are written as `name.zspart` and renamed when complete,
+    like big zip files.
+
 ## 0.3.6 (2026-12-13)
 
 - **Passwords for RAR.** A password-protected RAR4 or RAR5 archive (including old RAR 2.x and

@@ -136,10 +136,12 @@ pub struct FolderCtx<'a> {
     pub finished: &'a std::collections::HashSet<usize>,
     /// For encrypted folders.
     pub password: &'a Password,
+    /// Set for a folder that can be continued after a restart (see `resume`).
+    pub resume: Option<super::resume::ResumeCtx<'a>>,
 }
 
 /// A read error from the decoder stack: its own checksum failures become `Corrupt`.
-fn read_error(e: io::Error) -> Error {
+pub(super) fn read_error(e: io::Error) -> Error {
     let sz = e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<SzError>());

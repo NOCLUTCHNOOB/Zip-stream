@@ -107,6 +107,7 @@ impl Saver<'_> {
             bits,
             bit_buf: buf,
             cache: false,
+            at: 0,
         })?;
         self.next = len.saturating_add(self.every);
         self.last = len;
@@ -408,6 +409,7 @@ impl<N: Read> Kept<'_, N> {
                     bits: 0,
                     bit_buf: 0,
                     cache: true,
+                    at: 0,
                 })?;
                 Ok(len)
             });

@@ -381,6 +381,18 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-12 | 4 | A finished file counts as done only when the journal lists it with the same index, name and size and the file on disk has that size (`--verify` also its CRC) | Same rule as zip and tar |
 | 2026-12-12 | 5 | The free-space check for 7z counts only what is not finished | Resuming a big archive should not demand its whole size again |
 
+## Continuing inside a big 7z folder (0.3.7)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-14 | 1 | Only folders with one coder, Copy or LZMA2, no encryption, unpacked size at least `checkpoint_min` (16 MB), are continued; everything else keeps the 0.3.3 behaviour | These are the only two with places where a new decoder can start from a position alone; filters and other coders carry state that is not saved |
+| 2026-12-14 | 2 | LZMA2 restart places are the chunks that reset the dictionary (control byte 1 or at least 0xE0). They are found by reading chunk headers off the packed bytes as they pass (`Lzma2Tracker`); the decoder (`lzma-rust2`) is not changed | No fork and no new decoder; the headers are a tiny, fixed format. A dictionary reset needs no preset window, so nothing has to be read back from the output file |
+| 2026-12-14 | 3 | The output is cut exactly at the place before a position is saved (the buffer is split there), so the file on disk ends where the new decoder starts and `save_position` gives the right length and CRC | Avoids hashing a prefix at resume time; a file longer than the note would be cut back anyway |
+| 2026-12-14 | 4 | A position is one journal line per folder (`part = FOLDER_KEY + folder index`, `at` = unpacked offset, `consumed` = packed offset, `len`/`crc` of the file in progress). Finishing a file does not drop it | A solid folder has thousands of files; the latest place must outlive the file it was saved in |
+| 2026-12-14 | 5 | A saved place is used only if every file before it is finished, and the file it is in matches `len` and `crc` on disk (or is finished, in which case its tail is read and dropped); otherwise the folder starts again | A wrong place must never produce a wrong file; the per-file CRC still checks the result |
+| 2026-12-14 | 6 | Files in such a folder are written under `name.zspart`, like big zip entries, only when a journal exists | A saved length needs a file that is not mistaken for finished |
+| 2026-12-14 | 7 | RAR is not continued inside a file | libarchive only reads forward; `rars` has no saved state; a stored-entry path would need its own header walker and extraction route, which was not worth the risk now |
+
 ## Passwords for 7z (0.3.4)
 
 | Date | # | Decision | Why |

@@ -72,6 +72,11 @@ pub struct Checkpoint {
     /// it, which takes no network.) `len` is how much had been decoded then.
     #[serde(default)]
     pub cache: bool,
+    /// 7z: the position is in a folder's stream, not in one file, and this is the folder's
+    /// unpacked offset it stands for. `consumed` is the matching offset in the packed stream,
+    /// `len` and `crc` describe the file that was being written at that offset.
+    #[serde(default)]
+    pub at: u64,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -39,6 +39,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tar = "0.4"
 liblzma = { version = "0.4.9", default-features = false }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "optimization"] }
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "deflate", "ppmd", "aes256"] }
 zstd = "0.13"
 cap-std = "4"

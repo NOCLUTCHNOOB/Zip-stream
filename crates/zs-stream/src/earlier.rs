@@ -1,16 +1,20 @@
 //! What an interrupted 7z or RAR extraction left behind, and how a new run uses it.
 //!
-//! Neither format can be entered in the middle of a file: a solid block is one compressed
-//! stream, and libarchive only reads forward. What a new run can do is keep the files an
-//! earlier run finished (the journal lists them, with their sizes and CRCs, and the files
-//! are checked on disk) and not write them again. The tar reader works the same way.
+//! libarchive (RAR, tar) only reads forward, so those formats are never entered in the
+//! middle: what a new run can do is keep the files an earlier run finished (the journal lists
+//! them, with their sizes and CRCs, and the files are checked on disk) and not write them
+//! again. 7z does the same, and in addition continues inside big folders at the places its
+//! decoder allows (see `sevenz::resume`), which is why this also hands out the positions the
+//! journal holds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use zs_core::{Result, SourceIdentity};
-use zs_sink::{check_header, Journal, JournalEntry, JournalHeader, OpenMode, RelPath, JOURNAL_DIR};
+use zs_sink::{
+    check_header, Checkpoint, Journal, JournalEntry, JournalHeader, OpenMode, RelPath, JOURNAL_DIR,
+};
 use zs_zip::resume::file_crc;
 use zs_zip::ExtractOptions;
 
@@ -37,6 +41,8 @@ pub struct Earlier {
     /// Files an earlier run created, which this run may overwrite.
     pub owned: HashSet<String>,
     done: HashMap<(usize, String), (u64, u32)>,
+    /// Positions saved inside unfinished files or folders, as the earlier run left them.
+    saved: HashMap<usize, Checkpoint>,
     verify: bool,
     had_journal: bool,
 }
@@ -52,6 +58,7 @@ impl Earlier {
             mode: OpenMode::CreateNew,
             owned: HashSet::new(),
             done: HashMap::new(),
+            saved: HashMap::new(),
             verify: false,
             had_journal: false,
         };
@@ -70,6 +77,7 @@ impl Earlier {
                 .into_iter()
                 .map(|e| ((e.i, e.name), (e.size, e.crc)))
                 .collect();
+            me.saved = Journal::checkpoints(&me.dir)?;
         }
         if jo.overwrite {
             me.mode = OpenMode::Truncate;
@@ -136,6 +144,11 @@ impl Earlier {
             }
         }
         Ok(())
+    }
+
+    /// The positions an earlier run saved (by entry index, or folder key for 7z).
+    pub fn saved(&self) -> &HashMap<usize, Checkpoint> {
+        &self.saved
     }
 
     pub fn is_resuming(&self) -> bool {
