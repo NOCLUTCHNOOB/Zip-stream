@@ -479,7 +479,9 @@ async fn a_position_inside_a_file_that_a_later_run_finished_is_still_usable() {
     // The second run gets further but saves nothing new, then is cut too.
     src.mend();
     let served = src.served.load(Ordering::SeqCst);
-    *src.budget.lock().unwrap() = Some(served + pack * 4 / 10);
+    // Most of what is left, so that several files are finished whatever the scheduling.
+    let left = pack - first.consumed;
+    *src.budget.lock().unwrap() = Some(served + left * 85 / 100);
     let mut quiet = cfg();
     quiet.checkpoint_every = u64::MAX / 2;
     run(
