@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.8 (2026-12-15)
+
+Fixes from a review of the password code. Nothing new is added.
+
+- **A protected RAR that starts with folders** (or empty files) was treated as not protected when
+  the first bytes were read, so a password given for it was ignored and the unprotected reader
+  ran. The first-bytes check now decides "not protected" only after it has seen a file with
+  data, or the end of the archive.
+- **Damage in a protected 7z folder** was reported as "wrong password" even after a file in it
+  had already passed its checksum. Once a file has passed, later damage is reported as damage.
+- **Error messages.** Any error whose text contained "password" or "encrypt" (a file called
+  `passwords.txt`, a link with `encrypted` in it) was shown as "protected in a way ZipStream
+  can't open yet". Only real "unsupported encryption" errors say that now. A RAR checksum
+  failure, which cannot tell a wrong password from damage, now says so and asks for the
+  password again. The "download the file first" advice for a protected RAR is no longer
+  replaced by that message.
+- **RAR dictionary limit** is 1 GiB (was 2 GiB), because the decoder allocates it up front.
+  An archive that needs a bigger one is refused with a message.
+- **The window clears the password boxes** as soon as a run starts, and forgets the password
+  when the run ends without a failure to retry.
+
 ## 0.3.7 (2026-12-14)
 
 - **Continuing inside a big 7z folder.** A 7z folder of 16 MB or more that is stored without

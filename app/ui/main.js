@@ -392,6 +392,9 @@ async function execute(payload) {
 async function start(next, password) {
   if (busy) return;
   if (password !== undefined) secret = password;
+  // The run keeps its own copy in `secret`; the boxes no longer need to hold it.
+  $("password").value = "";
+  $("retry-password").value = "";
   begin(next);
   report(await execute({ ...job, ...options(), password: secret || null }));
 }
@@ -520,6 +523,7 @@ async function runQueue() {
 }
 
 function finished(headline, text, notes, failure) {
+  if (!failure) secret = "";
   $("headline").textContent = headline;
   $("result-text").textContent = text;
   fill($("notes"), notes);

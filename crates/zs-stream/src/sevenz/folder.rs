@@ -214,6 +214,7 @@ pub fn run_folder<R: Read + Seek>(
     );
     let mut files = folder.files.iter();
     let (mut count, mut bytes) = (0u64, 0u64);
+    let mut key_proven = false;
     let mut failure: Option<Error> = None;
     let res = decoder.for_each_entries(&mut |entry, reader| {
         let Some(fe) = files.next() else {
@@ -235,6 +236,10 @@ pub fn run_folder<R: Read + Seek>(
                 if fe.kind == Kind::File && !ctx.finished.contains(&fe.index) {
                     count += 1;
                     bytes += n;
+                    // A file whose CRC matched proves the key was right.
+                    if fe.crc.is_some() && n > 0 {
+                        key_proven = true;
+                    }
                 }
                 Ok(true)
             }
@@ -244,10 +249,13 @@ pub fn run_folder<R: Read + Seek>(
             }
         }
     });
+    // Once a file of this folder came out with the right CRC the password is right, so a
+    // later failure is damage, not a wrong password.
+    let blame = folder.encrypted && !key_proven;
     if let Some(e) = failure {
-        return Err(blame_password(e, folder.encrypted));
+        return Err(blame_password(e, blame));
     }
-    res.map_err(|e| map_decode_error(e, folder.encrypted))?;
+    res.map_err(|e| map_decode_error(e, blame))?;
     Ok((count, bytes))
 }
 

@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "zs-app"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "zs-cli"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "zs-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2780,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "zs-engine"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "zs-net"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "zs-raw"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "zs-reader"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "zs-sink"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2867,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "zs-stream"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "zs-testkit"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "axum",
@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "zs-zip"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "aes",
  "async-trait",

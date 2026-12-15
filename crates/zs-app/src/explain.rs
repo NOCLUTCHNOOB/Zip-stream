@@ -55,10 +55,12 @@ pub fn explain(e: &Error) -> Failure {
         }
         Error::WrongPassword => "That password doesn't match. Check it and try again.".into(),
         // Garbage that slipped past the quick password check looks like damage.
-        Error::Corrupt(_) if lower.contains("password is wrong") => {
+        Error::Corrupt(_) if may_be_the_password(&lower) => {
             "The data didn't check out: the file is damaged, or the password is wrong.".into()
         }
-        _ if lower.contains("encrypt") || lower.contains("password") => {
+        // Only the errors that really say "unsupported encryption": a file or link whose name
+        // happens to contain "password" or "encrypted" must not be mistaken for one.
+        Error::Unsupported(m) if m == "encrypted" || m.to_lowercase().contains("encryption") => {
             "This archive is protected in a way ZipStream can't open yet.".into()
         }
         Error::HttpStatus(401 | 403) => {
@@ -100,8 +102,15 @@ pub fn explain(e: &Error) -> Failure {
         stopped: matches!(e, Error::Cancelled),
         can_resume: false,
         kept: None,
-        password: matches!(e, Error::PasswordRequired | Error::WrongPassword),
+        // A checksum failure that may be a wrong password asks for the password again.
+        password: matches!(e, Error::PasswordRequired | Error::WrongPassword)
+            || matches!(e, Error::Corrupt(_) if may_be_the_password(&lower)),
     }
+}
+
+/// The checksum messages that cannot tell a wrong password from damaged data.
+fn may_be_the_password(lower: &str) -> bool {
+    lower.contains("password is wrong") || lower.contains("wrong password or damaged")
 }
 
 fn capitalized(s: &str) -> String {
@@ -144,6 +153,46 @@ mod tests {
             "{got}"
         );
         assert!(explain(&Error::Cancelled).stopped);
+        // A RAR checksum failure may be the password: say so and ask for it again.
+        let rar = explain(&Error::Corrupt(
+            "RAR: checksum mismatch (wrong password or damaged data)".into(),
+        ));
+        assert!(
+            rar.message.contains("or the password is wrong"),
+            "{}",
+            rar.message
+        );
+        assert!(rar.password);
+        // Plain damage in a file that merely has "password" in its name stays plain damage.
+        let named = explain(&Error::CrcMismatch {
+            path: "backup/passwords.txt".into(),
+        });
+        assert!(
+            named.message.starts_with("The file is damaged"),
+            "{}",
+            named.message
+        );
+        assert!(!named.password);
+        // A link with "encrypted" in it, failing on the network, is still a network error.
+        let net = explain(&Error::Network(
+            "GET http://h/encrypted/f.zip failed".into(),
+        ));
+        assert!(
+            net.message.contains("Couldn't reach the server"),
+            "{}",
+            net.message
+        );
+        // The "download the file first" advice for a protected RAR is kept, not replaced.
+        let range = explain(&Error::Unsupported(
+            "a password-protected RAR archive needs a server that supports range requests; \
+             download the file first, then extract the saved file"
+                .into(),
+        ));
+        assert!(
+            range.message.contains("download the file first"),
+            "{}",
+            range.message
+        );
         let f = explain(&Error::Network("GET http://h/f?token=SECRET failed".into()));
         assert!(!f.detail.contains("SECRET") && !f.message.contains("SECRET"));
     }

@@ -37,6 +37,9 @@ pub struct Shared {
     pub pending: VecDeque<HeaderInfo>,
     /// An encrypted file or encrypted headers were seen.
     pub encrypted: bool,
+    /// A file that has data and is not encrypted was seen. (A directory or an empty file says
+    /// nothing: a protected archive's folders and empty files carry no encryption record.)
+    pub plain_data: bool,
     /// The end-of-archive block was seen.
     pub ended: bool,
     /// The scan could not follow the headers (it says nothing about completeness then).
@@ -62,8 +65,9 @@ impl Shared {
 }
 
 /// What the first bytes of a file say about encryption: `Some(true)` when a file or the
-/// headers are encrypted, `Some(false)` when a plain file header (or the end) came first, and
-/// `None` when `head` is not RAR or stops before it tells.
+/// headers are encrypted, `Some(false)` when a plain file with data (or the end) came first,
+/// and `None` when `head` is not RAR or stops before it tells (folders and empty files do not
+/// tell).
 pub fn head_encrypted(head: &[u8]) -> Option<bool> {
     if !(head.starts_with(SIG5) || head.starts_with(SIG4)) {
         return None;
@@ -73,7 +77,7 @@ pub fn head_encrypted(head: &[u8]) -> Option<bool> {
     let g = shared.lock().ok()?;
     if g.encrypted {
         Some(true)
-    } else if !g.pending.is_empty() || g.ended {
+    } else if g.plain_data || g.ended {
         Some(false)
     } else {
         None
@@ -321,6 +325,8 @@ impl Scan {
                 let mut shared = self.lock();
                 if info.1 {
                     shared.encrypted = true;
+                } else if !info.2 && data > 0 {
+                    shared.plain_data = true;
                 }
                 if shared.pending.len() < MAX_PENDING {
                     shared.pending.push_back(info.0);
@@ -337,8 +343,8 @@ impl Scan {
     }
 }
 
-/// `at` is the offset of the type-specific part. Returns (header, encrypted).
-fn file_header(body: &[u8], mut at: usize, extra: u64) -> Option<(HeaderInfo, bool)> {
+/// `at` is the offset of the type-specific part. Returns (header, encrypted, is a directory).
+fn file_header(body: &[u8], mut at: usize, extra: u64) -> Option<(HeaderInfo, bool, bool)> {
     let file_flags = vint(body, &mut at)?;
     let _unpacked = vint(body, &mut at)?;
     let _attrs = vint(body, &mut at)?;
@@ -372,7 +378,11 @@ fn file_header(body: &[u8], mut at: usize, extra: u64) -> Option<(HeaderInfo, bo
             p = end;
         }
     }
-    Some((HeaderInfo { name, redirect }, encrypted))
+    Some((
+        HeaderInfo { name, redirect },
+        encrypted,
+        file_flags & 1 != 0,
+    ))
 }
 
 #[cfg(test)]
@@ -448,9 +458,55 @@ mod tests {
         Shared {
             pending: std::mem::take(&mut g.pending),
             encrypted: g.encrypted,
+            plain_data: g.plain_data,
             ended: g.ended,
             lost: g.lost,
         }
+    }
+
+    /// A directory header (file flag 1), which a protected archive leaves unencrypted.
+    fn folder(name: &str) -> Vec<u8> {
+        let mut s = Vec::new();
+        put_vint(&mut s, 1); // file flags: directory
+        put_vint(&mut s, 0);
+        put_vint(&mut s, 0o755);
+        put_vint(&mut s, 0);
+        put_vint(&mut s, 1);
+        put_vint(&mut s, name.len() as u64);
+        s.extend_from_slice(name.as_bytes());
+        block(2, 0, &[], 0, &s)
+    }
+
+    fn start() -> Vec<u8> {
+        let mut a = SIG5.to_vec();
+        a.extend(block(1, 0, &[], 0, &[0]));
+        a
+    }
+
+    #[test]
+    fn folders_and_empty_files_do_not_decide_whether_the_archive_is_protected() {
+        let enc = record(1, &[0]);
+        // Folders first, then a protected file: protected.
+        let mut a = start();
+        a.extend(folder("d1"));
+        a.extend(folder("d1/d2"));
+        a.extend(file("d1/d2/secret.bin", &enc, 8));
+        a.extend_from_slice(&[0; 8]);
+        assert_eq!(head_encrypted(&a), Some(true));
+        // Folders first, then a plain file: plain.
+        let mut a = start();
+        a.extend(folder("d1"));
+        a.extend(file("d1/a.txt", &[], 5));
+        a.extend_from_slice(b"hello");
+        assert_eq!(head_encrypted(&a), Some(false));
+        // Only folders and an empty file so far: not known yet.
+        let mut a = start();
+        a.extend(folder("d1"));
+        a.extend(file("d1/empty", &[], 0));
+        assert_eq!(head_encrypted(&a), None);
+        // The end of the archive settles it.
+        a.extend(block(5, 0, &[], 0, &[0]));
+        assert_eq!(head_encrypted(&a), Some(false));
     }
 
     fn archive() -> Vec<u8> {

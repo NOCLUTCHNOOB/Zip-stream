@@ -43,7 +43,7 @@ const PARSE_WINDOW: u64 = 256 * 1024;
 /// Never look further than this into a file to decide whether it is encrypted.
 const HEAD_BYTES: u64 = 64 * 1024;
 /// The largest RAR5 dictionary a member may ask for (the decoder allocates it).
-const MAX_DICTIONARY: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_DICTIONARY: u64 = 1024 * 1024 * 1024;
 /// Plain bytes decoded from the first protected member to check the password before anything
 /// is written (RAR 3 and older have no password check value).
 const TRIAL_BYTES: usize = 64 * 1024;

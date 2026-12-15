@@ -49,7 +49,7 @@ never reach it. What to know:
   likely, but it contains some `unsafe` code (SIMD and memory mapping) and denies it elsewhere
   by lint. A panic inside it would still end the run; the decode runs in the same process.
 - **Resource limits are set.** Entry count, per-file and total output, and the RAR5 dictionary
-  (2 GiB) are capped through `ArchiveReadOptions`; ZipStream's own checks (size, ratio, free
+  (1 GiB) are capped through `ArchiveReadOptions`; ZipStream's own checks (size, ratio, free
   disk space, path sanitising, no symlinks) apply on top, because every byte still goes through
   `zs-sink`.
 - **It is only given a password, never a path.** Names pass `sanitize_entry_path`; links are
@@ -92,6 +92,11 @@ Tests: `crates/zs-net/tests/hostile.rs`.
 - Deflate cannot exceed about 1032:1, below the ratio limit (2000), so gzip/zip bombs are
   bounded by streaming and the total-size limit, not by the ratio check.
 - Windows and macOS: the suite is written to run there, but has not been run there.
+- Passwords are never written to disk, but they are not wiped from memory either: they live in
+  an `Arc<str>` (and, for zip, in the key state) until the run's data is freed, and the window
+  holds the typed one in a script variable until the run ends. The old zip password check has a
+  1 in 256 false-pass rate, so a wrong password can occasionally show as plain damage. A 7z
+  archive with stored (Copy) files cannot tell a wrong password before the first file is read.
 - The app keeps the links of unfinished runs (they can carry access tokens) in `unfinished.json`
   in the user's app-data folder; mode 0600 on Unix.
 - A replacement link is accepted on an identical strong ETag, or when sampled pieces of what was

@@ -395,6 +395,36 @@ async fn a_ranged_server_gives_the_same_files() {
     assert!(tree(&dir.path().join("out")).is_empty());
 }
 
+/// Folders come first and carry no encryption record, so the first bytes alone do not show
+/// that the files after them are protected; the password must still be used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_that_starts_with_folders_is_still_known_to_be_protected() {
+    let f = files();
+    for version in [ArchiveVersion::Rar50, ArchiveVersion::Rar29] {
+        let spec = Spec {
+            version,
+            solid: false,
+            store: true,
+            header: false,
+        };
+        let bytes = build(&spec, &f, &["dir", "dir/sub", "ünï", "emptydir"], "secret");
+        let (r, dir) = over_http(bytes.clone(), Behavior::default(), Some("secret")).await;
+        r.unwrap_or_else(|e| panic!("{version:?}: {e}"));
+        assert_eq!(tree(&dir.path().join("out")), expect(&f), "{version:?}");
+
+        let (r, dir) = over_http(bytes.clone(), Behavior::default(), None).await;
+        assert!(
+            matches!(r, Err(Error::PasswordRequired)),
+            "{version:?} {r:?}"
+        );
+        assert!(tree(&dir.path().join("out")).is_empty(), "{version:?}");
+
+        let (r, dir) = over_http(bytes, Behavior::default(), Some("nope")).await;
+        assert!(matches!(r, Err(Error::WrongPassword)), "{version:?} {r:?}");
+        assert!(tree(&dir.path().join("out")).is_empty(), "{version:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_without_ranges_says_to_download_first() {
     let b = Behavior {

@@ -277,6 +277,39 @@ async fn a_wrong_password_is_reported_as_wrong_and_leaves_no_file() {
     }
 }
 
+/// With the right password, damage found after some files came out right is damage; only
+/// damage at the very start looks like a wrong password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damage_after_the_password_proved_right_is_not_blamed_on_the_password() {
+    let f = files(6);
+    let total: usize = f.iter().map(|(_, d)| d.len()).sum();
+    let bytes = sevenz_encrypted_with(&items(&f), "secret", false, 0, EncoderMethod::COPY);
+    // The data starts after the 32-byte signature header; flip a byte near its end.
+    let mut late = bytes.clone();
+    late[32 + total - 24] ^= 0x55;
+    let o = extract_pw(late, Some("secret")).await;
+    assert!(
+        matches!(
+            o.result,
+            Err(Error::CrcMismatch { .. }) | Err(Error::Corrupt(_))
+        ),
+        "{:?}",
+        o.result
+    );
+    // The files before the damage were written and are right.
+    assert!(!o.tree().is_empty());
+
+    // The same damage at the very start cannot be told from a wrong password.
+    let mut early = bytes;
+    early[32 + 4] ^= 0x55;
+    let o = extract_pw(early, Some("secret")).await;
+    assert!(
+        matches!(o.result, Err(Error::WrongPassword)),
+        "{:?}",
+        o.result
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_right_password_extracts_every_kind_of_encrypted_archive() {
     let f = files(6);
