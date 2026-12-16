@@ -92,6 +92,11 @@ Tests: `crates/zs-net/tests/hostile.rs`.
 - Deflate cannot exceed about 1032:1, below the ratio limit (2000), so gzip/zip bombs are
   bounded by streaming and the total-size limit, not by the ratio check.
 - Windows and macOS: the suite is written to run there, but has not been run there.
+- `--restart` and `--overwrite` replace whatever has the working name `<archive file>.zspart`,
+  even a file of the user's that the archive never had.
+- If a power cut loses the end of the journal (without `--durable`), the next run finds working
+  files it cannot show to be its own and stops with "already exists"; `--restart` clears it.
+  It fails safe: no wrong bytes were produced in 32 simulated cuts.
 - Passwords are never written to disk, but they are not wiped from memory either: they live in
   an `Arc<str>` (and, for zip, in the key state) until the run's data is freed, and the window
   holds the typed one in a script variable until the run ends. The old zip password check has a

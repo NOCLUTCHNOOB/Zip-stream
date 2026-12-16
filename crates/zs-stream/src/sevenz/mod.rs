@@ -23,7 +23,7 @@ use zs_zip::{CountingSource, ExtractOptions, ExtractReport};
 use crate::earlier::{self, Earlier};
 use folder::{run_folder, Buffered, FolderCtx, ForwardSeek};
 use plan::{build_plan, plan_crc, read_archive, sz_password, FolderPlan, Kind};
-use resume::{method_of, run_resumable, select_start, Method, ResumeCtx, Start};
+use resume::{method_of, run_resumable, select_start, Method, ResumeCtx, Start, FOLDER_KEY};
 
 fn join_error(e: tokio::task::JoinError) -> Error {
     Error::Io(std::io::Error::other(format!("task failed: {e}")))
@@ -201,14 +201,28 @@ async fn extract_planned(
         .sum();
 
     // Folders that can be continued, and where an earlier run left each of them.
-    let taken: Arc<HashSet<String>> = Arc::new(
-        plan.folders
+    // Every name the archive uses, directories (and the ones above each file) included: a
+    // working name must not land on any of them.
+    let taken: Arc<HashSet<String>> = Arc::new({
+        let mut names = HashSet::new();
+        let rels = plan
+            .folders
             .iter()
             .flat_map(|f| f.files.iter())
             .chain(plan.empty_files.iter())
-            .map(|fe| fe.rel.to_unix_string().to_lowercase())
-            .collect(),
-    );
+            .map(|fe| &fe.rel)
+            .chain(plan.dirs.iter().map(|(rel, _)| rel));
+        for rel in rels {
+            let name = rel.to_unix_string().to_lowercase();
+            let mut above = name.as_str();
+            while let Some(i) = above.rfind('/') {
+                above = &above[..i];
+                names.insert(above.to_string());
+            }
+            names.insert(name);
+        }
+        names
+    });
     let methods: HashMap<usize, Method> = plan
         .folders
         .iter()
@@ -277,6 +291,15 @@ async fn extract_planned(
         }
     };
 
+    let stale: Vec<_> = plan
+        .folders
+        .iter()
+        .filter(|f| !methods.contains_key(&f.index))
+        .filter(|f| earlier.saved().contains_key(&(FOLDER_KEY + f.index)))
+        .flat_map(|f| f.files.iter())
+        .filter(|fe| fe.kind == Kind::File)
+        .map(|fe| fe.rel.clone())
+        .collect();
     for folder in plan.folders {
         if all_done(&folder) {
             continue;
@@ -359,7 +382,14 @@ async fn extract_planned(
     }
     match first_err {
         Some(e) => Err(e),
-        None => Ok(report),
+        None => {
+            // An earlier run left a working file for a folder this run could not continue
+            // (so it wrote the real files): now it is only in the way.
+            for rel in &stale {
+                root.remove_partial(rel);
+            }
+            Ok(report)
+        }
     }
 }
 

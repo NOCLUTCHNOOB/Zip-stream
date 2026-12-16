@@ -523,3 +523,17 @@ async fn the_extra_space_is_shared_by_the_entries_in_progress() {
         assert!(!dest.join(n).exists(), "{n} left behind");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_named_like_a_working_file_does_not_stop_the_run() {
+    // `big.bin.zspart/` is a folder of the archive: the big file must not be written under
+    // that name, and it still has to come out right.
+    let data = pseudo_random(21, 12 * MIB as usize);
+    let zip = zip_stored(&[("big.bin", data.clone()), ("big.bin.zspart/", Vec::new())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert!(dest.join("big.bin.zspart").is_dir());
+}

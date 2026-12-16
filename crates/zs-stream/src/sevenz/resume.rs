@@ -524,6 +524,11 @@ pub fn run_resumable<R: Read>(
         bytes += n;
         off = end;
     }
+    // The stream must end where the folder says it does, as in the usual path.
+    let mut extra = [0u8; 1];
+    if input.read(&mut extra).map_err(read_error)? > 0 {
+        return Err(Error::Corrupt("decoded data exceeds declared size".into()));
+    }
     Ok((count, bytes))
 }
 

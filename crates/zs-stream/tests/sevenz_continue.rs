@@ -517,3 +517,69 @@ async fn a_position_inside_a_file_that_a_later_run_finished_is_still_usable() {
     assert_eq!(tree(&dest), expect(&files));
     assert!(leftovers(&dest).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_directory_named_like_a_working_file_does_not_stop_the_run() {
+    // `big.bin.zspart` is a folder of the archive, so the big file cannot use that name while
+    // it is written: it is written straight to its own name instead.
+    let files = vec![("big.bin".to_string(), mixed(11, 3_000_000))];
+    let mut all = items(&files);
+    all.push(Item::Dir("big.bin.zspart"));
+    let bytes = sevenz(&all, 0, lzma2_blocks());
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    run(
+        Cut::new(bytes, None),
+        &dest,
+        cfg(),
+        JournalOptions::default(),
+        Arc::new(Events::default()),
+    )
+    .await
+    .expect("extracts");
+    assert_eq!(
+        std::fs::read(dest.join("big.bin")).unwrap(),
+        files[0].1,
+        "the file is right"
+    );
+    assert!(dest.join("big.bin.zspart").is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_file_left_by_a_run_that_could_continue_is_removed_when_a_later_run_cannot() {
+    let files = vec![("big.bin".to_string(), mixed(12, 5_000_000))];
+    let bytes = sevenz(&items(&files), 0, lzma2_blocks());
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let budget = (pack_len(&bytes) as f64 * 0.6) as u64;
+    let src = Cut::new(bytes, Some(budget));
+    run(
+        src.clone(),
+        &dest,
+        cfg(),
+        JournalOptions::default(),
+        Arc::new(Events::default()),
+    )
+    .await
+    .expect_err("cut");
+    assert!(saved(&dest).is_some());
+    assert_eq!(leftovers(&dest), vec!["big.bin.zspart".to_string()]);
+
+    // A later run that treats the folder as too small to continue writes the real file.
+    src.mend();
+    let later = Config {
+        checkpoint_min: 1 << 40,
+        ..cfg()
+    };
+    run(
+        src.clone(),
+        &dest,
+        later,
+        JournalOptions::default(),
+        Arc::new(Events::default()),
+    )
+    .await
+    .expect("finishes");
+    assert_eq!(tree(&dest), expect(&files));
+    assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
+}

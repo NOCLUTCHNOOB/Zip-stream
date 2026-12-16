@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.9 (2026-12-16)
+
+Fixes from a review of the 7z and RAR resume code. Nothing new is added. The review found no
+case where a continued file ended up with wrong bytes.
+
+- **A folder named like a working file.** An archive with a big file `data.bin` and a folder
+  `data.bin.zspart` (7z or zip) could not be extracted: the working name collided with the
+  folder. The names of folders, and of the folders above each file, are now counted as taken,
+  so such a file is written straight to its own name.
+- **Extra data after a 7z folder.** The continue path did not check that the stream ends where
+  the folder says; it does now, as the usual path does.
+- **A leftover `name.zspart`.** If one run saved a position and a later run could not continue
+  (for instance because the setting for the smallest continued file changed), the working file
+  stayed behind for good. It is removed once the real files are done.
+- **Durable runs** (`--durable`) now flush a finished file's data to disk before the journal
+  records it as finished.
+- Not changed, and written in `docs/SECURITY.md`: `--restart` and `--overwrite` also replace a
+  file of yours named exactly like `<archive file>.zspart`; and if a power cut loses the end
+  of the journal, the next run stops with "already exists" and needs `--restart`.
+
 ## 0.3.8 (2026-12-15)
 
 Fixes from a review of the password code. Nothing new is added.

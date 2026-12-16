@@ -380,6 +380,16 @@ impl DestRoot {
         Ok(self.dir.open(working.to_path_buf())?)
     }
 
+    /// Deletes a leftover `<name>.zspart` once the entry exists under its real name.
+    pub fn remove_partial(&self, rel: &RelPath) {
+        let working = rel.with_suffix(PARTIAL_SUFFIX);
+        if self.dir.remove_file(working.to_path_buf()).is_ok() {
+            if let Some(journal) = self.journal.upgrade() {
+                let _ = journal.removed(&working.to_unix_string());
+            }
+        }
+    }
+
     /// Deletes `<name>.zscache` once the entry is done.
     pub fn remove_cache(&self, rel: &RelPath) {
         let working = rel.with_suffix(CACHE_SUFFIX);
@@ -534,6 +544,10 @@ impl EntryWriter {
         if let Some(f) = self.file.take() {
             let mut f = f.into_std();
             f.flush()?;
+            // Durable runs: the data is on disk before the journal says the file is done.
+            if self.journal.upgrade().is_some_and(|j| j.is_durable()) {
+                f.sync_data()?;
+            }
             if let Some(t) = mtime {
                 f.set_modified(t)?;
             }

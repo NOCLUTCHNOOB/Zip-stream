@@ -372,7 +372,19 @@ pub async fn extract_zip(
     };
     // Which entries save their position, and which continue from one.
     let taken: HashSet<String> = if journal.is_some() {
-        plan.entries.iter().map(|e| e.name.to_lowercase()).collect()
+        // Directory entries end in a slash, and a file's directories may have no entry of
+        // their own: a working name must not land on either.
+        let mut names = HashSet::new();
+        for e in &plan.entries {
+            let name = e.name.trim_end_matches('/').to_lowercase();
+            let mut above = name.as_str();
+            while let Some(i) = above.rfind('/') {
+                above = &above[..i];
+                names.insert(above.to_string());
+            }
+            names.insert(name);
+        }
+        names
     } else {
         HashSet::new()
     };
