@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.11 (2026-12-23)
+
+Fixes from the independent review of the zip resume code (the reviewer was cut off by a usage
+limit but had already reproduced these three; the rest of the code was not reviewed).
+
+- **Odd entry names got past the 0.3.9 name guard.** An entry called `./big.bin.zspart` or
+  `big.bin.zspart\inner.txt` is written as `big.bin.zspart`, but the check that keeps a big file
+  off that name used the raw name, so the run failed, or (for the folder form) failed again on
+  every rerun until `--restart`. The check now uses the name as it will be written.
+- **A file of yours named `<entry>.zscache` could be deleted.** After a zstd entry finished,
+  ZipStream deleted that name even when it had not made the file (it had found yours and could
+  not use it). It now deletes only a cache it made or continued itself.
+- **A full disk could leave the journal unreadable.** A half-written journal line was followed
+  by the next line, and together they could not be read, so the next run found nothing to
+  continue and stopped with "already exists" until `--restart` (which downloads everything
+  again). A failed write now cuts its half line off again; if that is impossible, later writes
+  are refused, and a torn last line is already tolerated.
+
 ## 0.3.10 (2026-12-23)
 
 - **RAR is built into the Linux and macOS downloads.** libarchive 3.8.9 is linked in statically

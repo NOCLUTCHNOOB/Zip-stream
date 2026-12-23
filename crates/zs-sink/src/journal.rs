@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -116,6 +116,8 @@ struct State {
     file: File,
     unflushed: usize,
     last_flush: Instant,
+    /// A write failed and its half line could not be cut off again: nothing may follow it.
+    broken: bool,
 }
 
 pub struct Journal {
@@ -148,6 +150,7 @@ impl Journal {
                 file,
                 unflushed: 0,
                 last_flush: Instant::now(),
+                broken: false,
             }),
         })
     }
@@ -249,6 +252,7 @@ impl Journal {
                 file,
                 unflushed: 0,
                 last_flush: Instant::now(),
+                broken: false,
             }),
         })
     }
@@ -279,7 +283,33 @@ impl Journal {
             .state
             .lock()
             .map_err(|_| io_err("journal lock poisoned"))?;
-        st.file.write_all(line.as_bytes())?;
+        if st.broken {
+            return Err(io_err(
+                "the journal has a half-written line (the disk was full?)",
+            ));
+        }
+        let before = st.file.metadata().map(|m| m.len());
+        if let Err(e) = st.file.write_all(line.as_bytes()) {
+            // A half line must not be followed by another one: they would run together into a
+            // line in the middle that nothing can read, and the next run could not continue.
+            // Cut it off again (a separate handle: see `open_append`); if that cannot be done,
+            // refuse every later write, which leaves a torn last line, and that is tolerated.
+            let cut = before.ok().and_then(|len| {
+                let cutter = OpenOptions::new()
+                    .write(true)
+                    .open(Self::path_in(&self.dir))
+                    .ok()?;
+                cutter.set_len(len).ok()?;
+                // A journal made by `create` is not opened for appending, so its write
+                // position is still after the half line: put it back, or the next line would
+                // leave a hole of zero bytes.
+                st.file.seek(SeekFrom::Start(len)).ok()
+            });
+            if cut.is_none() {
+                st.broken = true;
+            }
+            return Err(e.into());
+        }
         st.unflushed += 1;
         if self.durable {
             st.file.sync_all()?;
@@ -447,5 +477,66 @@ mod tests {
         assert!(Journal::load(&dir).unwrap().is_none());
         assert!(dir.exists());
         Journal::discard(&dir).unwrap(); // idempotent
+    }
+
+    /// A tmpfs of a few KiB, to run the disk out of room. Needs the right to mount, so the
+    /// test is skipped where that is missing (as in ordinary CI runs as a normal user).
+    #[cfg(target_os = "linux")]
+    struct SmallDisk(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl SmallDisk {
+        fn new(at: &Path) -> Option<SmallDisk> {
+            std::fs::create_dir_all(at).ok()?;
+            let ok = std::process::Command::new("mount")
+                .args(["-t", "tmpfs", "-o", "size=64k", "tmpfs"])
+                .arg(at)
+                .status()
+                .ok()?
+                .success();
+            ok.then(|| SmallDisk(at.to_path_buf()))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for SmallDisk {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("umount").arg(&self.0).status();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_does_not_leave_a_line_nothing_can_read() {
+        let d = tempfile::tempdir().unwrap();
+        let Some(disk) = SmallDisk::new(&d.path().join("small")) else {
+            eprintln!("skipped: cannot mount a small disk here");
+            return;
+        };
+        let filler = disk.0.join("filler");
+        std::fs::write(&filler, vec![1u8; 44 * 1024]).unwrap();
+        let dir = disk.0.join(JOURNAL_DIR);
+        let j = Journal::create(&dir, &hdr(), false).unwrap();
+        // Long lines, so that one write can be cut off halfway by the end of the disk.
+        let long = "n".repeat(6000);
+        let mut failed = false;
+        for _ in 0..20 {
+            if j.created(&long).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "the disk never filled up");
+        // Room again (as when the failed file is deleted), and the next line must fit cleanly.
+        std::fs::remove_file(&filler).unwrap();
+        j.removed("some-file").unwrap();
+        j.append(&ent(1)).unwrap();
+        drop(j);
+        let bytes = std::fs::read(Journal::path_in(&dir)).unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        let (_, entries, _) = Journal::load(&dir)
+            .unwrap()
+            .expect("the journal is still readable");
+        assert_eq!(entries.len(), 1);
     }
 }

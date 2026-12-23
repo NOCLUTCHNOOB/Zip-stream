@@ -534,6 +534,9 @@ fn run_zstd<R: Read>(
         pool: ctx.cache,
         held,
     };
+    // Only a cache this run made or continued is ours to delete: a file of that name that was
+    // already there (and that we could not use) belongs to the user.
+    let own_cache = source.keep.is_some();
     let outcome = {
         let mut decoder = zstd::stream::read::Decoder::new(&mut source).map_err(io_to_error)?;
         let mut buf = vec![0u8; CHUNK];
@@ -565,7 +568,9 @@ fn run_zstd<R: Read>(
         Some(Stopped::Bad(e)) => {
             writer.discard();
             drop(source);
-            ctx.root.remove_cache(rel);
+            if own_cache {
+                ctx.root.remove_cache(rel);
+            }
             return Err(e);
         }
         Some(Stopped::Interrupted(e)) => {
@@ -579,7 +584,9 @@ fn run_zstd<R: Read>(
     let mtime = dos_to_system_time(entry.dos_time.0, entry.dos_time.1);
     let mode = entry.unix_mode.filter(|m| m & 0o400 != 0);
     let done = writer.finish(Some(entry.crc32), mtime, mode);
-    ctx.root.remove_cache(rel);
+    if own_cache {
+        ctx.root.remove_cache(rel);
+    }
     done
 }
 

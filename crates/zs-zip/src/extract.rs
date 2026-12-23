@@ -376,7 +376,12 @@ pub async fn extract_zip(
         // their own: a working name must not land on either.
         let mut names = HashSet::new();
         for e in &plan.entries {
-            let name = e.name.trim_end_matches('/').to_lowercase();
+            // The name as it will be written (`./a`, `a//b` and `a\b` are what the sanitiser
+            // makes of them), because that is what a working name would collide with.
+            let Ok(rel) = sanitize_entry_path(&e.name) else {
+                continue;
+            };
+            let name = rel.to_unix_string().to_lowercase();
             let mut above = name.as_str();
             while let Some(i) = above.rfind('/') {
                 above = &above[..i];

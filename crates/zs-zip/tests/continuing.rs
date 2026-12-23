@@ -537,3 +537,47 @@ async fn a_folder_named_like_a_working_file_does_not_stop_the_run() {
     assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
     assert!(dest.join("big.bin.zspart").is_dir());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entry_names_that_the_sanitiser_changes_still_count_as_taken() {
+    // `./big.bin.zspart` is written as `big.bin.zspart`, and `big.bin.zspart\inner.txt` puts a
+    // folder there: either way the big file must not use that working name.
+    let data = pseudo_random(51, 12 * MIB as usize);
+    for odd in [
+        "./big.bin.zspart",
+        "big.bin.zspart\\inner.txt",
+        "x//../big.bin.zspart",
+    ] {
+        let zip = zip_stored(&[("big.bin", data.clone()), (odd, b"mine".to_vec())]);
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let r = run(&zip, &dest, u64::MAX).await;
+        if odd.starts_with("x//") {
+            // `..` is refused outright: nothing may be written.
+            assert!(r.result.is_err(), "{odd}");
+            continue;
+        }
+        r.result.unwrap_or_else(|e| panic!("{odd}: {e}"));
+        assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data, "{odd}");
+        assert!(dest.join("big.bin.zspart").exists(), "{odd}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_file_of_the_users_is_not_deleted() {
+    // A file of the user's named like the cache cannot be used as one, so this entry just
+    // cannot be continued; the file must be left alone.
+    let data = pseudo_random(52, 20 * MIB as usize);
+    let zip = zip_zstd(&[("big.bin", data.clone())]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("big.bin.zscache"), b"the user's own file").unwrap();
+    let r = run(&zip, &dest, u64::MAX).await;
+    r.result.unwrap();
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+    assert_eq!(
+        std::fs::read(dest.join("big.bin.zscache")).unwrap(),
+        b"the user's own file"
+    );
+}
