@@ -100,6 +100,22 @@ jobs:
           xxd tests/fixtures/rar4_stored.rar | head -3
           locale; ls /usr/share/locale | grep -i utf || true
       - run: cargo test -p zs-stream -p zs-engine -p zs-cli -p zs-app --features zs-stream/rar,zs-engine/rar,zs-cli/rar,zs-app/rar --no-fail-fast
+  rar-static:
+    # The programs in the Linux and macOS downloads: RAR built in, nothing to install.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libarchive (linked in statically)
+        run: ./scripts/static-libarchive.sh
+      - run: cargo build --release -p zs-cli --locked --features rar
+      - name: The program has RAR built in
+        run: ./scripts/check-static-rar.sh target/release/zipstream
   fuzz:
     # The fuzz targets are their own workspace and no other job builds them.
     runs-on: ubuntu-latest

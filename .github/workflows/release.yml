@@ -24,16 +24,19 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # RAR is built into the Windows download only: there libarchive is linked in statically.
-      # The Linux and macOS programs would need the system libarchive just to start.
+      # RAR is built into every download: libarchive is linked in statically, so nothing has
+      # to be installed next to the program.
       - name: Install libarchive (Windows, linked in statically)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./installer/vcpkg-libarchive.ps1
-      - run: cargo build --release -p zs-cli --locked
+      - name: Install libarchive (Linux, macOS, linked in statically)
         if: runner.os != 'Windows'
+        run: ./scripts/static-libarchive.sh
       - run: cargo build --release -p zs-cli --locked --features rar
-        if: runner.os == 'Windows'
+      - name: The program has RAR built in
+        if: runner.os != 'Windows'
+        run: ./scripts/check-static-rar.sh target/release/zipstream
       # macOS and Linux: a tarball is the normal download there.
       - name: Package (macOS, Linux)
         if: runner.os != 'Windows'
@@ -42,6 +45,8 @@ jobs:
           mkdir dist
           cp target/release/${{ matrix.exe }} dist/
           cp README.md CHANGELOG.md LICENSE dist/
+          mkdir dist/licenses
+          cp scripts/third-party/*.txt dist/licenses/
           tar -czf zipstream-${{ github.ref_name }}-${{ matrix.name }}.tar.gz -C dist .
       - uses: actions/upload-artifact@v4
         if: runner.os != 'Windows'
