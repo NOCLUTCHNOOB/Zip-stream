@@ -436,3 +436,13 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-23 | 3 | `scripts/check-static-rar.sh` fails if `ldd` (Linux) or `otool -L` (macOS) lists an `archive` library, and extracts `tests/fixtures/rar5_tree.rar`; CI runs it for every push and the release workflow runs it before packaging | A static link that silently fell back to the system library would pass every other test on the build machine |
 | 2026-12-23 | 4 | The libarchive version is whatever vcpkg has (3.8.9), not pinned; licences go to `licenses/` in each tarball | As on Windows (2026-12-12 #5, #3) |
 | 2026-12-23 | 5 | x86_64 macOS and aarch64 Linux have no download; the script knows `x64-osx` but nothing builds it | There was never a release build for them |
+
+### Code signing (prepared in 0.3.10)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-23 | 1 | Signing is optional and driven by the environment: `installer/sign.ps1` signs one file with `signtool` from `ZS_SIGN_PFX` / `ZS_SIGN_PFX_PASSWORD` / `ZS_SIGN_TIMESTAMP`; `build.ps1 -Sign` signs the programs, then has Inno Setup sign the wizard and the uninstaller (`SignTool=sign`, `SignedUninstaller=yes`, only when `/DSigning` is given) | One place that knows how to sign, so a different service means changing one file |
+| 2026-12-23 | 2 | The release workflow signs only when the secrets exist, and says so in the log when it builds unsigned | Releases keep working before there is a certificate |
+| 2026-12-23 | 3 | CI proves the chain with a self-signed certificate (`installer/test-signing.ps1`): programs, wizard, installed programs and the uninstaller must carry a signature from that certificate, and `sign.ps1` must fail without a certificate | Nothing else can show the plumbing works before a real certificate exists |
+| 2026-12-23 | 4 | The `.pfx`-from-secrets route is kept although new certificates no longer come as files (key in hardware or the authority's cloud, since 2023-06-01) | It is what the test uses and it fits older certificates; `docs/SIGNING.md` says plainly that most owners will have to replace the body of `sign.ps1` |
+| 2026-12-23 | 5 | Linux and macOS tarballs stay unsigned and not notarized | Needs an Apple Developer account; not asked for |

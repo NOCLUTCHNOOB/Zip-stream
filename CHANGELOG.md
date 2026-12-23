@@ -9,6 +9,10 @@
   tarball. A new CI job builds both programs and checks that they have no libarchive
   dependency and extract a RAR archive.
 - The window is not changed, and there is still no macOS or Linux installer for it.
+- **Code signing is prepared, not switched on.** The Windows build can sign the programs, the
+  setup wizard and the uninstaller; a CI test proves it with a throwaway certificate. The
+  downloads stay unsigned until the owner gets a certificate or a signing service: see
+  `docs/SIGNING.md` for the options and what signing will and will not change.
 
 ## 0.3.9 (2026-12-16)
 

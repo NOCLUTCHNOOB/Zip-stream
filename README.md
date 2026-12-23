@@ -9,7 +9,7 @@ already on your computer can be extracted too.
 - **Windows:** download `ZipStream-Setup-<version>.exe` from the
   [latest release](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest) and run it. It installs
   for your user only (no administrator prompt), and can add ZipStream to your PATH and create a Start Menu
-  shortcut that opens a terminal ready to use. The installer is not code-signed yet, so Windows
+  shortcut that opens a terminal ready to use. The installer is not code-signed yet (see `docs/SIGNING.md`), so Windows
   SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**. Check the
   download against `SHA256SUMS.txt` from the same release if you want to be sure.
 - **macOS / Linux:** download the `.tar.gz` for your system from the release, unpack it and run
