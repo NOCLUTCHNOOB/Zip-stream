@@ -90,9 +90,10 @@ xz support uses `liblzma`, which compiles bundled C sources: a C compiler is req
 
 ### RAR support (optional)
 
-**The Windows installer includes RAR support** (libarchive is linked into the program; there is
-nothing to install, and its licence is in the `licenses` folder). The Linux and macOS downloads do
-not: there the program would need the system libarchive just to start, so RAR is a build option.
+**The Windows installer and the Linux and macOS downloads include RAR support** (libarchive is
+linked into the program; there is nothing to install, and its licence is in the `licenses`
+folder). The Linux program depends only on the C library; the macOS program only on the
+system's `libSystem` and `libiconv`.
 
 RAR (v4 and v5) is behind the cargo feature `rar`, so a default build has no extra C
 dependency:
@@ -101,7 +102,8 @@ dependency:
 cargo build --release --features rar      # in crates/zs-cli, or: -p zs-cli --features rar
 ```
 
-It links the **system libarchive** (with its development files and `pkg-config`):
+When you build it yourself it links the **system libarchive** (with its development files and
+`pkg-config`):
 `apt install libarchive-dev`, `brew install libarchive`, or `vcpkg install libarchive`.
 What a RAR archive can do therefore depends on the libarchive version installed on the build
 machine (and, for shared builds, on the one found at run time). For example libarchive 3.7

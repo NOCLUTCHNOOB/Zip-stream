@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.10 (2026-12-23)
+
+- **RAR is built into the Linux and macOS downloads.** libarchive 3.8.9 is linked in statically
+  (through vcpkg), as it already is for Windows, so the programs open RAR archives with
+  nothing to install. Linux needs only the C library; macOS only `libSystem` and `libiconv`,
+  which every Mac has. The licences of libarchive and zlib are in the `licenses` folder of each
+  tarball. A new CI job builds both programs and checks that they have no libarchive
+  dependency and extract a RAR archive.
+- The window is not changed, and there is still no macOS or Linux installer for it.
+
 ## 0.3.9 (2026-12-16)
 
 Fixes from a review of the 7z and RAR resume code. Nothing new is added. The review found no

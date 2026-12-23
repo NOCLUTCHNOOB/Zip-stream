@@ -426,3 +426,13 @@ with "already exists"; `--restart` gets past it.
 | 2026-12-12 | 4 | CI gained a Windows leg for the `rar` job (clippy and the RAR tests), and the installer job builds with RAR and extracts a RAR with the *installed* program (`verify.ps1`) | The released file is the one that is tested |
 | 2026-12-12 | 5 | The libarchive version is whatever vcpkg has on the build machine (3.8.9 when this was written); it is not pinned | A pin would also pin its security fixes. If vcpkg moves to 3.8.10 or later, large RAR4 archives read through a forward-only stream stop working (see the 3.8.10 note above); the Windows RAR tests would show that |
 
+
+### RAR in the Linux and macOS downloads (0.3.10)
+
+| Date | # | Decision | Why |
+|---|---|---|---|
+| 2026-12-23 | 1 | The Linux and macOS tarballs are built with `--features rar` and libarchive 3.8.9 linked in statically, installed by `scripts/static-libarchive.sh` (vcpkg `libarchive[core]` for `x64-linux` and `arm64-osx`, which the GitHub runners already have). It replaces the "no RAR" row of 2026-12-12 #2 | The same recipe as Windows; static linking is what makes the program start where no libarchive is installed |
+| 2026-12-23 | 2 | The script writes its own `libarchive.pc` (`Libs: -L<vcpkg lib> -larchive -lz`, plus `-liconv` on macOS) and sets `PKG_CONFIG_PATH`/`PKG_CONFIG_LIBDIR` to it | `compress-tools` calls pkg-config in non-static mode, which links only `-larchive` and would leave zlib unresolved; a directory that holds only `.a` files makes the linker take the static library |
+| 2026-12-23 | 3 | `scripts/check-static-rar.sh` fails if `ldd` (Linux) or `otool -L` (macOS) lists an `archive` library, and extracts `tests/fixtures/rar5_tree.rar`; CI runs it for every push and the release workflow runs it before packaging | A static link that silently fell back to the system library would pass every other test on the build machine |
+| 2026-12-23 | 4 | The libarchive version is whatever vcpkg has (3.8.9), not pinned; licences go to `licenses/` in each tarball | As on Windows (2026-12-12 #5, #3) |
+| 2026-12-23 | 5 | x86_64 macOS and aarch64 Linux have no download; the script knows `x64-osx` but nothing builds it | There was never a release build for them |

@@ -5764,7 +5764,7 @@ dependencies = [
 
 [[package]]
 name = "zipstream-app"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "tauri",
  "tauri-build",
@@ -5814,7 +5814,7 @@ dependencies = [
 
 [[package]]
 name = "zs-app"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -5824,7 +5824,7 @@ dependencies = [
 
 [[package]]
 name = "zs-core"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5834,7 +5834,7 @@ dependencies = [
 
 [[package]]
 name = "zs-engine"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5853,7 +5853,7 @@ dependencies = [
 
 [[package]]
 name = "zs-net"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5870,7 +5870,7 @@ dependencies = [
 
 [[package]]
 name = "zs-raw"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -5884,7 +5884,7 @@ dependencies = [
 
 [[package]]
 name = "zs-reader"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "bytes",
  "futures",
@@ -5895,7 +5895,7 @@ dependencies = [
 
 [[package]]
 name = "zs-sink"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -5908,7 +5908,7 @@ dependencies = [
 
 [[package]]
 name = "zs-stream"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "bytes",
  "compress-tools",
@@ -5934,7 +5934,7 @@ dependencies = [
 
 [[package]]
 name = "zs-zip"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "aes",
  "async-trait",
