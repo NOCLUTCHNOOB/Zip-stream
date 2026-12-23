@@ -25,6 +25,11 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 VersionInfoVersion={#MyAppNumeric}
+#ifdef Signing
+; The command is given on the ISCC command line (/Ssign=...); see build.ps1.
+SignTool=sign
+SignedUninstaller=yes
+#endif
 ; Per-user by default (no administrator prompt); the wizard offers "all users" as a choice.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog

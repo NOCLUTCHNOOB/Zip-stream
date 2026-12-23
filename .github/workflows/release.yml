@@ -58,12 +58,27 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: app
         run: cargo build --release --locked --features rar
+      # Signed only when the repository has the two secrets of docs/SIGNING.md; without them the
+      # setup wizard is built unsigned, as before.
       - name: Build the setup wizard
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          ZS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
-          ./installer/build.ps1 -Version $version
+          if ($env:SIGN_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            $env:ZS_SIGN_PFX = $pfx
+            $env:ZS_SIGN_TIMESTAMP = 'http://timestamp.digicert.com'
+            ./installer/build.ps1 -Version $version -Sign
+            Remove-Item $pfx -Force
+          } else {
+            Write-Host 'No signing certificate configured: building an unsigned setup.'
+            ./installer/build.ps1 -Version $version
+          }
           ./installer/verify.ps1 -Version $version
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'

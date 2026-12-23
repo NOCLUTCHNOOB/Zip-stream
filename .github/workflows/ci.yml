@@ -45,6 +45,9 @@ jobs:
       - name: Install, upgrade, uninstall
         shell: pwsh
         run: ./installer/verify.ps1 -Version 0.0.0-ci
+      - name: Signing works (throwaway certificate)
+        shell: pwsh
+        run: ./installer/test-signing.ps1 -Version 0.0.0-ci
   app:
     # The window is its own workspace (it needs a desktop toolkit); Windows is above.
     runs-on: ubuntu-latest
