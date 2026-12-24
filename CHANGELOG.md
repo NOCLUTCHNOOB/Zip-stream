@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.12 (2026-12-24)
+
+A third independent review of the zip resume code was started and was cut off by a usage limit
+again, with no finding confirmed by the reviewer. Its one theory (a crash when the deflate
+decoder is resumed at a block boundary right after new input arrives) was tested directly:
+168 resumes with 1-byte, random and 64 KiB input pieces, 140 of them from boundaries in the
+middle of a byte, gave no crash and byte-identical output, so it is not a bug. Most of the zip
+resume code (the later half of `extract.rs`, `earlier.rs`, odd-input paths) is still not
+independently reviewed.
+
+- **The journal-folder name check ignored letter case.** An entry such as
+  `.ZipStream/journal.jsonl` was not stopped up front, although on Windows and macOS that is the
+  same folder as `.zipstream`. The check now ignores case, like the one in the batch code.
+- **Two known limits are now written down** in `docs/SECURITY.md`: without `--verify` (and
+  `--durable`) a finished file is trusted by its size, and a journal whose last line is complete
+  but lacks its newline is cut back by the next run (the file is then redone or reported as
+  "already exists", never wrong).
+
 ## 0.3.11 (2026-12-23)
 
 Fixes from the independent review of the zip resume code (the reviewer was cut off by a usage

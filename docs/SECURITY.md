@@ -97,6 +97,13 @@ Tests: `crates/zs-net/tests/hostile.rs`.
 - If a power cut loses the end of the journal (without `--durable`), the next run finds working
   files it cannot show to be its own and stops with "already exists"; `--restart` clears it.
   It fails safe: no wrong bytes were produced in 32 simulated cuts.
+- A file the journal lists as finished is checked by its size only, unless `--verify` is given.
+  Without `--durable`, a power cut on some file systems (NTFS, for example) can leave a file of
+  the right size whose data was never written; the next run would keep it. Use `--verify` (or
+  `--durable`) when that matters.
+- A journal whose last line is complete JSON but has no newline (a cut right at the end) is
+  read, and the next run then cuts that line off. The effect is that one entry is downloaded
+  again or stops with "already exists"; it never gives wrong bytes.
 - Passwords are never written to disk, but they are not wiped from memory either: they live in
   an `Arc<str>` (and, for zip, in the key state) until the run's data is freed, and the window
   holds the typed one in a script variable until the run ends. The old zip password check has a

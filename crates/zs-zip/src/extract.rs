@@ -90,7 +90,11 @@ pub(crate) fn validate(plan: &ZipPlan, opts: &ExtractOptions) -> Result<Vec<RelP
     let mut rels = Vec::with_capacity(plan.entries.len());
     for e in &plan.entries {
         let rel = sanitize_entry_path(&e.name)?;
-        if rel.components().first().map(String::as_str) == Some(JOURNAL_DIR) {
+        if rel
+            .components()
+            .first()
+            .is_some_and(|c| c.eq_ignore_ascii_case(JOURNAL_DIR))
+        {
             return Err(Error::UnsafePath(format!(
                 "{} collides with the resume journal directory",
                 e.name
@@ -1259,6 +1263,23 @@ mod tests {
     #[tokio::test]
     async fn archive_entry_inside_the_journal_dir_is_rejected_up_front() {
         let z = zip_stored(&[(".zipstream/x", b"1".to_vec())]);
+        let (src, plan) = mem_plan(&z, &Config::default()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let r = extract_zip(
+            src,
+            plan,
+            jopts(&dest, Config::default(), JournalOptions::default()),
+        )
+        .await;
+        assert!(matches!(r, Err(Error::UnsafePath(_))), "{r:?}");
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn journal_dir_guard_ignores_letter_case() {
+        // On a case-insensitive file system `.ZipStream` is the journal directory.
+        let z = zip_stored(&[(".ZipStream/journal.jsonl", b"1".to_vec())]);
         let (src, plan) = mem_plan(&z, &Config::default()).await;
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
