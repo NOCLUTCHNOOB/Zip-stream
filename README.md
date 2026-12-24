@@ -1,132 +1,170 @@
 # ZipStream
 
-Download and extract a remote archive **without ever storing the archive**. Peak disk use is
-the extracted tree (1x), not archive plus tree (2x), and there are no `.part` files. Archives
-already on your computer can be extracted too.
+Download and unpack a big archive **without ever storing the archive**.
+
+Normally a 50 GB zip needs 50 GB for the download plus another 50 GB for the files. ZipStream
+unpacks while it downloads, so the only disk it needs is the files themselves (1x, not 2x), and
+there is no `.part` file left over. It also unpacks archives that are already on your computer.
+
+- **Windows app** with a window: paste a link, drop a file, pause, queue, passwords.
+- **Command line** for Windows, macOS and Linux.
+- **Formats:** zip, 7z, RAR, tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd.
+- **Interrupted? It continues**, even inside a big file in the middle of a zip.
+- **Safe by design:** files can only land inside the target folder (see [Safety](#safety)).
 
 ## Install
 
-- **Windows:** download `ZipStream-Setup-<version>.exe` from the
-  [latest release](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest) and run it. It installs
-  for your user only (no administrator prompt), and can add ZipStream to your PATH and create a Start Menu
-  shortcut that opens a terminal ready to use. The installer is not code-signed yet (see `docs/SIGNING.md`), so Windows
-  SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**. Check the
-  download against `SHA256SUMS.txt` from the same release if you want to be sure.
-- **macOS / Linux:** download the `.tar.gz` for your system from the release, unpack it and run
-  `./zipstream`. On macOS you may need to allow it once in System Settings > Privacy & Security.
+| System | Download from the [latest release](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest) | What you get |
+| --- | --- | --- |
+| Windows | `ZipStream-Setup-<version>.exe` | the window and the command line |
+| macOS (Apple silicon) | `zipstream-v<version>-macos-arm64.tar.gz` | command line |
+| Linux (x86-64) | `zipstream-v<version>-linux-x86_64.tar.gz` | command line |
 
-## The app (Windows)
+**Windows.** Run the installer. It installs for your user only (no administrator prompt) and can
+add ZipStream to your PATH and create a Start Menu shortcut that opens a terminal ready to use.
+The installer is not code-signed yet (see `docs/SIGNING.md`), so Windows SmartScreen shows
+"Windows protected your PC": click **More info**, then **Run anyway**. To be sure the download is
+intact, compare it with `SHA256SUMS.txt` from the same release.
+
+**macOS and Linux.** Unpack the `.tar.gz` and run `./zipstream`. On macOS you may need to allow it
+once in System Settings > Privacy & Security.
+
+RAR support is built into all of these downloads; there is nothing else to install.
+
+## The Windows app
 
 Open **ZipStream** from the Start Menu. Paste a download link, or drop a file or a folder on the
 window. It offers what makes sense: **Download and extract**, **Download only**, or **Extract**.
+"More options" holds the number of connections, a speed limit and a password box.
 
-- **Pause / Resume** carries on from the exact point while the app stays open.
-- **Queue.** Click **Add to queue** instead of starting, paste the next link, and so on. The
-  *Queue* list on the start screen shows what waits; reorder or remove items, then **Start
-  queue** runs them one after another and ends with a summary of what finished and what
-  failed. Stop ends the run and leaves the rest waiting. The queue is saved after every change,
-  so it is still there after closing ZipStream (next to the unfinished list, in
-  `%APPDATA%\io.github.noclutchnoob.zipstream\queue.json`, readable only by you). A password
-  is never saved: an item that needs one shows a password box after a restart, and an item
-  without its password fails with a note instead of running.
-- **Link expired?** The app waits and tells you. Copy a fresh link for the same file, paste it
-  and it continues. The new file is compared with what you already have; a different file is
-  refused. The comparison samples pieces, it does not re-download everything.
-- **Closed the app?** The run is listed under *Unfinished*. A download continues where it
-  stopped. A zip extraction keeps every finished file, and a big file that was only halfway
-  (stored, deflate or zstd; 16 MiB or more) continues from its last saved point, at most about
-  16 MiB back; it is written as `name.zspart` until it is complete. A zstd file keeps its
-  downloaded compressed data in `name.zscache` meanwhile and is decoded again from that; this
-  is limited by the "extra disk space" setting (default 2 GB, `--extra-space` on the command
-  line): a zstd file whose compressed data does not fit starts again.
-  "More options" in the window also has the number of connections and a speed limit
-  (`--connections` and `--max-speed` on the command line). Small files and tar
-  archives start again. A 7z or RAR archive keeps its finished files: a 7z folder whose files
-  are all done is not downloaded again. A big 7z folder that is stored or compressed with LZMA2 in
-  blocks (7-Zip's multi-thread default) also continues from the last block start before you
-  stopped, about 16 MB or less behind, without fetching what came before. Any other 7z folder,
-  and every RAR archive, is read again from its start: finished files are read through but not
-  written again, and the file that was in progress starts again.
-- The links of unfinished runs are kept in a file only your user can read
-  (`%APPDATA%\io.github.noclutchnoob.zipstream\unfinished.json`).
+- **Pause and resume** carry on from the exact point while the app stays open.
+- **Queue.** Click **Add to queue** instead of starting, then paste the next link, and so on.
+  **Start queue** runs the items one after another and ends with a summary of what finished and
+  what failed. Items can be reordered or removed, and the queue is still there after you close the
+  app.
+- **Link expired?** The app waits and tells you. Paste a fresh link for the same file and it
+  continues. A different file is refused (the new link is compared with what you already have by
+  sampling pieces; it does not download everything again).
+- **Closed the app?** The run is listed under *Unfinished* and continues from there (details under
+  [Stopping and continuing](#stopping-and-continuing)).
+- **Done notification.** A pop-up tells you when a run has finished.
+- **Passwords** for zip, 7z and RAR are typed into the window and used for that run only.
+
+Where it keeps things (readable only by you), in `%APPDATA%\io.github.noclutchnoob.zipstream\`:
+`unfinished.json` (the links of unfinished runs; they can carry access tokens) and `queue.json`.
+**A password is never saved.** An item that needs one asks again after a restart.
 
 The window uses Microsoft Edge WebView2, which Windows 11 and current Windows 10 already have.
-macOS and Linux releases contain the command line only; the app builds on Linux from `app/`
+The macOS and Linux downloads contain the command line only; the app builds on Linux from `app/`
 (needs `libwebkit2gtk-4.1-dev`).
 
 ## Command line
 
 ```
-zipstream extract https://example.com/big.zip ./out          # zip: parallel, ranged
-zipstream extract https://example.com/src.tar.zst ./out      # tar family: ordered parallel blocks
-zipstream extract https://example.com/data.7z ./out          # 7z (needs range support)
-zipstream get https://example.com/disk.iso                   # one file, many connections
-zipstream probe https://example.com/big.zip                  # what is it, how big, no extraction
-zipstream extract photos.zip ./out                           # an archive on this computer
-zipstream extract ./Downloads ./out                          # every archive in a folder
+zipstream extract https://example.com/big.zip ./out        # zip: parallel, ranged
+zipstream extract https://example.com/src.tar.zst ./out    # tar family: ordered parallel blocks
+zipstream extract https://example.com/data.7z ./out        # 7z (needs range support)
+zipstream get https://example.com/disk.iso                 # one file, many connections
+zipstream probe https://example.com/big.zip                # what is it, how big, no extraction
+zipstream extract photos.zip ./out                         # an archive on this computer
+zipstream extract ./Downloads ./out                        # every archive in a folder
 ```
 
 A folder run takes the archives directly inside the folder (chosen by file ending, so Word,
 Excel and APK files are left alone) and extracts each into its own folder under the target. An
 archive whose folder already has files is left alone and reported as not extracted. Local files
-are never modified. Local files and folders need version 0.1.4 or newer.
+are never modified.
 
-Supported: zip (incl. zip64; stored, deflate and Zstandard-compressed entries; password-protected
-zips with ZipCrypto or WinZip AES, see below; zip methods such as bzip2, xz and PPMd are refused
-with a clear error), tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd, 7z, and RAR with
-the optional `rar` feature. Servers without range support work too (one stream, still 1x disk).
+| Option | What it does |
+| --- | --- |
+| `--connections auto\|N` | number of parallel connections |
+| `--max-speed` | speed limit |
+| `--block-size`, `--window`, `--decode-threads` | tuning of the download and decode pipeline |
+| `--password` | password of the archive (the `ZS_PASSWORD` environment variable is safer, because other programs can read command-line arguments) |
+| `--extra-space` | disk space beyond the extracted files for continuing big zstd entries (default 2 GiB, `0` = none) |
+| `--restart` | start over, overwriting files with the same names |
+| `--verify` | re-hash files from an earlier run before skipping them |
+| `--durable` | flush the resume journal to disk after every entry |
+| `--no-space-check` | skip the free-space check before starting |
+| `--no-proxy` | ignore proxy environment variables |
 
-Useful options: `--connections auto|N`, `--block-size`, `--window`, `--decode-threads`,
-`--restart` (start over, overwriting files with the same names), `--no-space-check`. An
-interrupted run resumes where it stopped (a big zip file continues inside the file, so does a big stored or
-block-compressed 7z folder; other 7z folders, RAR and tar keep their finished files). Without `--restart`
-your existing files are not overwritten. Never created: symlinks, hard links, files outside the target,
-setuid bits. See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/BENCH.md`, and
-`docs/TRACEABILITY.md` for what is tested and what is not.
+Without `--restart` your existing files are not overwritten. Servers without range support work
+too (one stream, still 1x disk).
 
-## Build requirements
+## What it can open
 
-xz support uses `liblzma`, which compiles bundled C sources: a C compiler is required.
+| Format | Notes |
+| --- | --- |
+| zip | zip64; stored, deflate and Zstandard entries; passwords (ZipCrypto, WinZip AES-128/192/256). Other methods (bzip2, xz, PPMd) are refused with a clear error. Strong (certificate) encryption is not supported. |
+| 7z | AES-256 passwords, also with a hidden file list. Needs a server with range support. |
+| RAR | RAR 4 and RAR 5, solid, unicode names; passwords for RAR 2.x to RAR 5, also with hidden names. Multi-volume sets are refused. Symlinks, hard links and file copies are skipped with a warning. |
+| tar, tar.gz, tar.xz, tar.zst | read as one ordered stream with parallel block fetching |
+| gzip, xz, zstd | single files |
 
-### RAR support (optional)
+Passwords: a wrong or missing password is reported before anything is downloaded or written. Two
+exceptions: a wrong 7z password cannot be told from damaged data until the first file fails its
+checksum, and older RAR archives show it after the first protected file is decoded. Protected
+zip, 7z and RAR archives need a server with range support (otherwise download first, then extract
+the saved file).
 
-**The Windows installer and the Linux and macOS downloads include RAR support** (libarchive is
-linked into the program; there is nothing to install, and its licence is in the `licenses`
-folder). The Linux program depends only on the C library; the macOS program only on the
-system's `libSystem` and `libiconv`.
+## Stopping and continuing
 
-RAR (v4 and v5) is behind the cargo feature `rar`, so a default build has no extra C
-dependency:
+A stopped or failed run keeps what it finished.
+
+- **Downloads** continue where they stopped.
+- **Zip.** Every finished file is kept. A big file (16 MiB or more; stored, deflate or zstd) that
+  was only halfway continues from its last saved point, at most about 16 MiB back. It is written as
+  `name.zspart` until complete. A zstd file also keeps its compressed data in `name.zscache`
+  meanwhile, limited by `--extra-space`; if it does not fit, that file starts again.
+- **7z.** Finished files are kept, and a folder whose files are all done is not downloaded again. A
+  big folder that is stored or compressed with LZMA2 in blocks (7-Zip's multi-thread default)
+  continues from the last block start, about 16 MB or less behind. Other folders are read again
+  from the start: finished files are read through but not written again.
+- **RAR and tar.** Finished files are kept; the archive is read again from its start, and the file
+  that was in progress starts again.
+- **Small files** start again.
+- A protected file that is stopped starts again from its beginning (finished files are kept).
+
+## Safety
+
+Archives are untrusted input. ZipStream never creates symlinks or hard links, never writes outside
+the target folder, never sets setuid bits, and limits entry counts, sizes and compression ratios.
+Passwords are not written to disk, to logs or to the queue. `docs/SECURITY.md` lists what is
+protected and the known limits.
+
+## Building from source
+
+You need Rust (see `rust-toolchain.toml`) and a C compiler (xz support compiles bundled C sources).
 
 ```
-cargo build --release --features rar      # in crates/zs-cli, or: -p zs-cli --features rar
+cargo build --release -p zs-cli        # the command line, in target/release/zipstream
 ```
 
-When you build it yourself it links the **system libarchive** (with its development files and
-`pkg-config`):
-`apt install libarchive-dev`, `brew install libarchive`, or `vcpkg install libarchive`.
-What a RAR archive can do therefore depends on the libarchive version installed on the build
-machine (and, for shared builds, on the one found at run time). For example libarchive 3.7
-reports some solid RAR4 archives as unsupported; newer versions may read them. Without the
-feature, `zipstream extract` of a RAR prints
-`built without RAR support (rebuild with --features rar)`.
+**RAR** is behind the cargo feature `rar`, so a default build has no extra C dependency. A
+release download already includes it. To build it yourself:
 
-Supported RAR input: stored and compressed RAR4/RAR5, solid RAR5, unicode names, read as one
-sequential stream (ordered parallel block fetching on servers with ranges, no entry
-parallelism; an interrupted run keeps its finished files but reads the archive again from its
-start). Symlinks, hard links and file copies are skipped with a warning.
-Multi-volume RAR archives are refused. A password-protected RAR is decoded by a second,
-pure-Rust decoder instead of libarchive (see Passwords below and `docs/SECURITY.md`).
+```
+cargo build --release -p zs-cli --features rar
+```
 
-Passwords: a zip protected with a password (ZipCrypto, or WinZip AES-128/192/256), a 7z protected
-with AES-256 (also when its file list is hidden) or a RAR (RAR 2.x to RAR5, also with hidden file
-names) extracts when you give the password: the window shows a Password box, the command line takes `--password` or the
-`ZS_PASSWORD` environment variable (safer, because other programs can read arguments). A wrong
-or missing password is reported before anything is downloaded or written. The password is used
-for one run and never saved. A protected file that is stopped starts again from its beginning
-(finished files are kept). A wrong 7z password cannot be told apart from damaged data until a file
-fails its checksum, so it is reported once the first file has been read. Not supported: strong
-(certificate) zip encryption, and protected zips, 7z and RAR archives on servers without range
-support (download first, then extract the saved file). A protected RAR needs random access, so it
-is read in big pieces fetched ahead (not one stream); a wrong RAR password is reported before
-anything is written for RAR5, and after the first protected file is decoded for older RAR.
+This links the **system libarchive** with its development files and `pkg-config`
+(`apt install libarchive-dev`, `brew install libarchive` or `vcpkg install libarchive`). What a RAR
+archive can do then depends on the libarchive version on the build machine; libarchive 3.7, for
+example, reports some solid RAR4 archives as unsupported. Without the feature,
+`zipstream extract` of a RAR prints `built without RAR support (rebuild with --features rar)`.
+`scripts/static-libarchive.sh` builds the static libarchive that the release downloads use.
+
+The window is built from `app/` (a separate Tauri 2 project).
+
+## More documentation
+
+- `docs/ARCHITECTURE.md`: how the pieces fit together
+- `docs/SECURITY.md`: what is protected, and the known limits
+- `docs/TRACEABILITY.md`: what is tested and what is not
+- `docs/BENCH.md`: speed measurements
+- `docs/SIGNING.md`: code signing status and options
+- `CHANGELOG.md`: what changed in each version
+
+## Licence
+
+`MIT OR Apache-2.0`.
