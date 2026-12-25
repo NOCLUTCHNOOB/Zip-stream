@@ -39,7 +39,7 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-LicenseFile=..\LICENSE
+LicenseFile=..\LICENSE-MIT
 OutputDir=Output
 OutputBaseFilename=ZipStream-Setup-{#MyAppVersion}
 Compression=lzma2/max
@@ -64,7 +64,8 @@ Source: "..\target\release\zipstream.exe"; DestDir: "{app}"; Flags: ignoreversio
 Source: "..\app\target\release\ZipStreamApp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 ; libarchive (RAR support) and zlib are built in; their licences are copied here by vcpkg-libarchive.ps1.
 Source: "third-party\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 

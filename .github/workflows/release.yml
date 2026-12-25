@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir dist
           cp target/release/${{ matrix.exe }} dist/
-          cp README.md CHANGELOG.md LICENSE dist/
+          cp README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT dist/
           mkdir dist/licenses
           cp scripts/third-party/*.txt dist/licenses/
           tar -czf zipstream-${{ github.ref_name }}-${{ matrix.name }}.tar.gz -C dist .
