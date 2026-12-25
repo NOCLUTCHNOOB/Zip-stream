@@ -513,7 +513,7 @@ fn run(
         .with_max_total_output_bytes(opts.cfg.max_total_uncompressed)
         .with_max_rar50_dictionary_bytes(MAX_DICTIONARY);
     let archive =
-        ArchiveReader::read_reader_with_options(reader, read_opts).map_err(&from_source)?;
+        ArchiveReader::read_reader_with_options(reader, read_opts).map_err(from_source)?;
 
     // A file that ends before its end-of-archive block may have lost members, and the decoder
     // would extract what is left without saying so.
@@ -572,7 +572,7 @@ fn run(
     // RAR 5 checks the password when it opens; older formats only show a wrong one when data
     // is decoded, so decode a little of the first protected file before anything is written.
     if let Some(i) = first_protected {
-        let mut r = archive.open_member(i, read_opts).map_err(&from_source)?;
+        let mut r = archive.open_member(i, read_opts).map_err(from_source)?;
         let mut buf = vec![0u8; TRIAL_BYTES];
         let mut got = 0;
         while got < buf.len() {
