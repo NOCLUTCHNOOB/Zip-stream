@@ -12,10 +12,10 @@ there is no `.part` file left over. It also unpacks archives that are already on
 
 | 220 MB zip, simulated network | Time | Peak disk |
 | --- | --- | --- |
-| 20 MB/s line: curl, then unzip | 13.7 s | 521 MB |
-| 20 MB/s line: **ZipStream** | **11.5 s** | **301 MB** |
-| 5 MB/s per connection: curl, then unzip | 52.6 s | 521 MB |
-| 5 MB/s per connection: **ZipStream** | **7.5 s** | **301 MB** |
+| 20 MB/s line: curl, then unzip | 13.2 s | 521 MB |
+| 20 MB/s line: **ZipStream** | **11.4 s** | **301 MB** |
+| 5 MB/s per connection: curl, then unzip | 52.7 s | 521 MB |
+| 5 MB/s per connection: **ZipStream** | **7.4 s** | **301 MB** |
 
 The big speed gain appears only when a server limits each connection, because ZipStream uses
 several. Otherwise expect a modest saving; the disk saving applies either way.
@@ -53,6 +53,10 @@ once in System Settings > Privacy & Security.
 RAR support is built into all of these downloads; there is nothing else to install.
 
 ## The Windows app
+
+![The ZipStream window showing a zip, ready to download and extract](docs/images/app.png)
+
+*Screenshot from the app's Linux build.*
 
 Open **ZipStream** from the Start Menu. Paste a download link, or drop a file or a folder on the
 window. It offers what makes sense: **Download and extract**, **Download only**, or **Extract**.
@@ -188,4 +192,4 @@ The window is built from `app/` (a separate Tauri 2 project).
 
 ## Licence
 
-Either [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your choice.
+`MIT OR Apache-2.0`.

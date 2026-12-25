@@ -12,7 +12,7 @@ Write-Host "== install"
 $p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /TASKS=addtopath,startmenu /LOG=`"$env:RUNNER_TEMP\setup.log`"" -Wait -PassThru
 if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exit code $($p.ExitCode)" }
 
-foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe', 'README.md', 'CHANGELOG.md', 'LICENSE-APACHE', 'LICENSE-MIT', 'unins000.exe', 'licenses\libarchive-license.txt', 'licenses\zlib-license.txt') {
+foreach ($f in 'zipstream.exe', 'ZipStreamApp.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'unins000.exe', 'licenses\libarchive-license.txt', 'licenses\zlib-license.txt') {
     if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
 }
 $v = & (Join-Path $dir 'zipstream.exe') --version

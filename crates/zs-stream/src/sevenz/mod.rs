@@ -297,8 +297,7 @@ async fn extract_planned(
         .filter(|f| !methods.contains_key(&f.index))
         .filter(|f| earlier.saved().contains_key(&(FOLDER_KEY + f.index)))
         .flat_map(|f| f.files.iter())
-        // Only names that can be working files: never one that is an entry of the archive.
-        .filter(|fe| resume::partial_ok(fe, &taken))
+        .filter(|fe| fe.kind == Kind::File)
         .map(|fe| fe.rel.clone())
         .collect();
     for folder in plan.folders {
