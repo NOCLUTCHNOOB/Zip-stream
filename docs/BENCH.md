@@ -109,16 +109,16 @@ channels), so a fixed 8 is faster here; it should pay off on longer transfers (n
 ## Against download-then-extract (2026-12-25)
 
 `scripts/bench-compare.py`: local server with simulated speed limits, 2 vCPU Linux container,
-200 files, median of 3 runs. Version 0.3.12 plus the unreleased resume fixes.
+200 files, median of 3 runs. Released 0.3.12 (Linux build).
 
 | Network | Archive (220 MB) | Method | Time | Peak disk |
 | --- | --- | --- | --- | --- |
-| 20 MB/s line | zip | curl, then unzip | 13.7 s | 521 MB |
-| 20 MB/s line | zip | ZipStream | 11.5 s | 301 MB |
-| 20 MB/s line | tar.gz | curl, then tar | 13.5 s | 521 MB |
-| 20 MB/s line | tar.gz | ZipStream | 11.3 s | 301 MB |
-| 40 MB/s line, 5 MB/s per connection | zip | curl, then unzip | 52.6 s | 521 MB |
-| 40 MB/s line, 5 MB/s per connection | zip | ZipStream | 7.5 s | 301 MB |
+| 20 MB/s line | zip | curl, then unzip | 13.2 s | 521 MB |
+| 20 MB/s line | zip | ZipStream | 11.4 s | 301 MB |
+| 20 MB/s line | tar.gz | curl, then tar | 13.3 s | 521 MB |
+| 20 MB/s line | tar.gz | ZipStream | 11.2 s | 301 MB |
+| 40 MB/s line, 5 MB/s per connection | zip | curl, then unzip | 52.7 s | 521 MB |
+| 40 MB/s line, 5 MB/s per connection | zip | ZipStream | 7.4 s | 301 MB |
 | 40 MB/s line, 5 MB/s per connection | tar.gz | curl, then tar | 52.8 s | 521 MB |
 | 40 MB/s line, 5 MB/s per connection | tar.gz | ZipStream | 8.1 s | 301 MB |
 
