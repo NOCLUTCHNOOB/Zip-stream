@@ -1,37 +1,30 @@
 # ZipStream
 
-Download and unpack a big archive **without ever storing the archive**.
+### Download and unpack huge archives without needing double the disk space.
 
-Normally a 50 GB zip needs 50 GB for the download plus another 50 GB for the files. ZipStream
-unpacks while it downloads, so the only disk it needs is the files themselves (1x, not 2x), and
-there is no `.part` file left over. It also unpacks archives that are already on your computer.
+[![Latest release](https://img.shields.io/github/v/release/NOCLUTCHNOOB/Zip-stream)](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest)
+![Windows, macOS and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
+
+**[Download ZipStream](https://github.com/NOCLUTCHNOOB/Zip-stream/releases/latest)**
+
+A 50 GB zip normally needs 50 GB for the download, plus room for everything inside it. ZipStream
+unpacks while it downloads and never saves the archive. You only need room for the extracted
+files. It also unpacks archives that are already on your computer.
+
+```
+The usual way:  download the archive  ->  unpack it  ->  delete it     disk: archive + files
+ZipStream:      download and unpack at the same time                   disk: just the files
+```
 
 ![ZipStream unpacking a zip while it downloads](docs/images/demo.gif)
 
 *The app's Linux build extracting a 153 MB test zip from a local server.*
-
-| 220 MB zip, simulated network | Time | Peak disk |
-| --- | --- | --- |
-| 20 MB/s line: curl, then unzip | 13.2 s | 521 MB |
-| 20 MB/s line: **ZipStream** | **11.4 s** | **301 MB** |
-| 5 MB/s per connection: curl, then unzip | 52.7 s | 521 MB |
-| 5 MB/s per connection: **ZipStream** | **7.4 s** | **301 MB** |
-
-The big speed gain appears only when a server limits each connection, because ZipStream uses
-several. Otherwise expect a modest saving; the disk saving applies either way.
-[More results and how to reproduce them](docs/BENCH.md).
 
 - **Windows app** with a window: paste a link, drop a file, pause, queue, passwords.
 - **Command line** for Windows, macOS and Linux.
 - **Formats:** zip, 7z, RAR, tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd.
 - **Interrupted? It continues**, even inside a big file in the middle of a zip.
 - **Safe by design:** files can only land inside the target folder (see [Safety](#safety)).
-
-## When to use it
-
-Use ZipStream when an archive is big compared with your free space, or a server is slow per
-connection. If you want to keep the archive itself, or need a format it does not open (such as
-tar.bz2), use your usual downloader and extractor. You still need room for the extracted files.
 
 ## Install
 
@@ -51,6 +44,42 @@ intact, compare it with `SHA256SUMS.txt` from the same release.
 once in System Settings > Privacy & Security.
 
 RAR support is built into all of these downloads; there is nothing else to install.
+
+## Quick start
+
+**Windows app:** open ZipStream, paste a download link, and click **Download and extract**.
+
+**Command line:**
+
+```
+zipstream extract https://example.com/big.zip ./out
+```
+
+## Speed and disk use
+
+| 220 MB zip, simulated network | Time | Peak disk |
+| --- | --- | --- |
+| 20 MB/s line: curl, then unzip | 13.2 s | 521 MB |
+| 20 MB/s line: **ZipStream** | **11.4 s** | **301 MB** |
+| 5 MB/s per connection: curl, then unzip | 52.7 s | 521 MB |
+| 5 MB/s per connection: **ZipStream** | **7.4 s** | **301 MB** |
+
+The big speed gain appears only when a server limits each connection, because ZipStream uses
+several. Otherwise expect a modest saving; the disk saving applies either way.
+[More results and how to reproduce them](docs/BENCH.md).
+
+## Why not a downloader and 7-Zip?
+
+| | Downloader, then 7-Zip | ZipStream |
+| --- | --- | --- |
+| Disk space | the archive and the files | the files (big Zstandard entries in a zip can use extra, to continue after a stop) |
+| Steps | download, extract, delete the archive | one |
+| Formats | 7-Zip opens many more | zip, 7z, RAR, tar family, gzip, xz, zstd |
+| Track record | long established | new |
+
+Use ZipStream when an archive is big compared with your free space, or a server is slow per
+connection. If you want to keep the archive, or need a format ZipStream does not open (such as
+tar.bz2), use your usual tools.
 
 ## The Windows app
 
@@ -95,6 +124,9 @@ zipstream extract photos.zip ./out                         # an archive on this 
 zipstream extract ./Downloads ./out                        # every archive in a folder
 ```
 
+<details>
+<summary>Folders and all options</summary>
+
 A folder run takes the archives directly inside the folder (chosen by file ending, so Word,
 Excel and APK files are left alone) and extracts each into its own folder under the target. An
 archive whose folder already has files is left alone and reported as not extracted. Local files
@@ -116,6 +148,8 @@ are never modified.
 Without `--restart` your existing files are not overwritten. Servers without range support work
 too (one stream, still 1x disk).
 
+</details>
+
 ## What it can open
 
 | Format | Notes |
@@ -136,6 +170,9 @@ the saved file).
 
 A stopped or failed run keeps what it finished.
 
+<details>
+<summary>What continues, format by format</summary>
+
 - **Downloads** continue where they stopped.
 - **Zip.** Every finished file is kept. A big file (16 MiB or more; stored, deflate or zstd) that
   was only halfway continues from its last saved point, at most about 16 MiB back. It is written as
@@ -150,6 +187,8 @@ A stopped or failed run keeps what it finished.
 - **Small files** start again.
 - A protected file that is stopped starts again from its beginning (finished files are kept).
 
+</details>
+
 ## Safety
 
 Archives are untrusted input. ZipStream never creates symlinks or hard links, never writes outside
@@ -158,6 +197,9 @@ Passwords are not written to disk, to logs or to the queue. `docs/SECURITY.md` l
 protected and the known limits.
 
 ## Building from source
+
+<details>
+<summary>Build instructions</summary>
 
 You need Rust (see `rust-toolchain.toml`) and a C compiler (xz support compiles bundled C sources).
 
@@ -180,6 +222,13 @@ example, reports some solid RAR4 archives as unsupported. Without the feature,
 `scripts/static-libarchive.sh` builds the static libarchive that the release downloads use.
 
 The window is built from `app/` (a separate Tauri 2 project).
+
+</details>
+
+## Found a problem?
+
+[Open an issue](https://github.com/NOCLUTCHNOOB/Zip-stream/issues) and say what you were
+opening, your system and the message you saw. Remove private links and passwords first.
 
 ## More documentation
 
