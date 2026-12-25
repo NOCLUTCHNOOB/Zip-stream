@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.13 (2026-12-25)
 
 Fixes from a further review of the resume code. RAR and tar resume were not covered.
 
