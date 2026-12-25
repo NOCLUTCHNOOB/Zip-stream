@@ -6,11 +6,32 @@ Normally a 50 GB zip needs 50 GB for the download plus another 50 GB for the fil
 unpacks while it downloads, so the only disk it needs is the files themselves (1x, not 2x), and
 there is no `.part` file left over. It also unpacks archives that are already on your computer.
 
+![ZipStream unpacking a zip while it downloads](docs/images/demo.gif)
+
+*The app's Linux build extracting a 153 MB test zip from a local server.*
+
+| 220 MB zip, simulated network | Time | Peak disk |
+| --- | --- | --- |
+| 20 MB/s line: curl, then unzip | 13.7 s | 521 MB |
+| 20 MB/s line: **ZipStream** | **11.5 s** | **301 MB** |
+| 5 MB/s per connection: curl, then unzip | 52.6 s | 521 MB |
+| 5 MB/s per connection: **ZipStream** | **7.5 s** | **301 MB** |
+
+The big speed gain appears only when a server limits each connection, because ZipStream uses
+several. Otherwise expect a modest saving; the disk saving applies either way.
+[More results and how to reproduce them](docs/BENCH.md).
+
 - **Windows app** with a window: paste a link, drop a file, pause, queue, passwords.
 - **Command line** for Windows, macOS and Linux.
 - **Formats:** zip, 7z, RAR, tar, tar.gz, tar.xz, tar.zst, gzip, xz, zstd.
 - **Interrupted? It continues**, even inside a big file in the middle of a zip.
 - **Safe by design:** files can only land inside the target folder (see [Safety](#safety)).
+
+## When to use it
+
+Use ZipStream when an archive is big compared with your free space, or a server is slow per
+connection. If you want to keep the archive itself, or need a format it does not open (such as
+tar.bz2), use your usual downloader and extractor. You still need room for the extracted files.
 
 ## Install
 
@@ -167,4 +188,4 @@ The window is built from `app/` (a separate Tauri 2 project).
 
 ## Licence
 
-`MIT OR Apache-2.0`.
+Either [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your choice.

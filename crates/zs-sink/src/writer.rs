@@ -200,6 +200,7 @@ impl DestRoot {
                         rel.to_unix_string()
                     )));
                 }
+                self.make_writable(&rel_path);
                 oo.create(true).truncate(true);
             }
         }
@@ -370,7 +371,30 @@ impl DestRoot {
 
     /// Starts `<name>.zscache`, which holds an entry's compressed data while it is decoded.
     pub fn create_cache(&self, rel: &RelPath, mode: OpenMode) -> Result<EntryWriter> {
-        self.create_file(&rel.with_suffix(CACHE_SUFFIX), None, mode)
+        let working = rel.with_suffix(CACHE_SUFFIX);
+        // A cache is deleted when its entry is done, so never take over a file that cannot
+        // be one of ours: ours begins like a zstd frame.
+        let mode = match mode {
+            OpenMode::Truncate if !self.may_be_cache(&working) => OpenMode::CreateNew,
+            other => other,
+        };
+        self.create_file(&working, None, mode)
+    }
+
+    /// Missing, empty, or starting with a zstd (or zstd skippable) frame magic.
+    fn may_be_cache(&self, working: &RelPath) -> bool {
+        let Ok(mut file) = self.dir.open(working.to_path_buf()) else {
+            return true;
+        };
+        let mut head = [0u8; 4];
+        match file.read(&mut head) {
+            Ok(0) => true,
+            Ok(4) => {
+                let magic = u32::from_le_bytes(head);
+                magic == 0xFD2F_B528 || magic & 0xFFFF_FFF0 == 0x184D_2A50
+            }
+            _ => false,
+        }
     }
 
     /// A reader over the start of `<name>.zscache`.
@@ -383,6 +407,9 @@ impl DestRoot {
     /// Deletes a leftover `<name>.zspart` once the entry exists under its real name.
     pub fn remove_partial(&self, rel: &RelPath) {
         let working = rel.with_suffix(PARTIAL_SUFFIX);
+        if !self.owned.contains(&working.to_unix_string()) {
+            return;
+        }
         if self.dir.remove_file(working.to_path_buf()).is_ok() {
             if let Some(journal) = self.journal.upgrade() {
                 let _ = journal.removed(&working.to_unix_string());
@@ -417,6 +444,7 @@ impl DestRoot {
             )));
         }
         let rel_path = working.to_path_buf();
+        self.make_writable(&rel_path);
         let mut oo = OpenOptions::new();
         oo.write(true);
         let mut file = self.dir.open_with(&rel_path, &oo)?;
@@ -440,6 +468,21 @@ impl DestRoot {
             finished: false,
             journal: self.journal.clone(),
         })
+    }
+
+    /// A file we are about to write again may carry a read-only mode from the archive.
+    fn make_writable(&self, rel_path: &Path) {
+        #[cfg(unix)]
+        if let Ok(m) = self.dir.symlink_metadata(rel_path) {
+            use cap_std::fs::{MetadataExt, Permissions, PermissionsExt};
+            if m.is_file() && m.mode() & 0o200 == 0 {
+                // If this fails, the open that follows says why.
+                let perms = Permissions::from_mode((m.mode() & 0o777) | 0o200);
+                let _ = self.dir.set_permissions(rel_path, perms);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = rel_path;
     }
 
     fn may_resume(&self, name: &str, rel_path: &Path, expected: Option<u64>) -> bool {

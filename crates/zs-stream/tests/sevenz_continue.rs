@@ -583,3 +583,64 @@ async fn a_working_file_left_by_a_run_that_could_continue_is_removed_when_a_late
     assert_eq!(tree(&dest), expect(&files));
     assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
 }
+
+/// Folder 0 finishes (with saved positions), folder 1 is cut, then a second run.
+async fn two_runs(names: [&str; 3], user: Option<&str>) {
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (names[0].into(), pseudo_random(1, 1 << 20)),
+        (names[1].into(), pseudo_random(2, 3000)),
+        (names[2].into(), pseudo_random(3, 3000)),
+        ("big2.bin".into(), pseudo_random(4, 2 << 20)),
+        ("b".into(), pseudo_random(5, 10)),
+        ("c".into(), pseudo_random(6, 10)),
+    ];
+    let items: Vec<Item> = files
+        .iter()
+        .map(|(n, d)| Item::File(n, d.clone()))
+        .collect();
+    let zip = sevenz(&items, 3, copy());
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let mut c = cfg();
+    c.unit_concurrency = 1;
+    c.connections = 1;
+    let src = Cut::new(zip, Some(2 << 20));
+    let r = run(
+        src.clone(),
+        &dest,
+        c.clone(),
+        JournalOptions::default(),
+        Arc::default(),
+    )
+    .await;
+    assert!(r.is_err(), "{r:?}");
+    assert!(saved(&dest).is_some(), "folder 0 saved a position");
+    // The user puts a file of their own there between the two runs.
+    if let Some(u) = user {
+        std::fs::write(dest.join(u), b"the user's own file").unwrap();
+    }
+    src.mend();
+    run(src, &dest, c, JournalOptions::default(), Arc::default())
+        .await
+        .unwrap();
+    let mut want = expect(&files);
+    if let Some(u) = user {
+        want.insert(u.into(), b"the user's own file".to_vec());
+    }
+    let got = tree(&dest);
+    assert_eq!(
+        got.keys().collect::<Vec<_>>(),
+        want.keys().collect::<Vec<_>>()
+    );
+    assert!(got == want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extracted_file_named_like_a_working_file_survives() {
+    two_runs(["data.bin", "data.bin.zspart", "n"], None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_users_file_named_like_a_working_file_survives() {
+    two_runs(["data.bin", "m", "n"], Some("n.zspart")).await;
+}

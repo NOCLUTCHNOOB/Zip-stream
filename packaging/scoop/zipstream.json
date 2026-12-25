@@ -1,0 +1,23 @@
+{
+    "version": "0.3.12",
+    "description": "Download and extract big archives without storing the archive",
+    "homepage": "https://github.com/NOCLUTCHNOOB/Zip-stream",
+    "license": "MIT|Apache-2.0",
+    "url": "https://github.com/NOCLUTCHNOOB/Zip-stream/releases/download/v0.3.12/ZipStream-Setup-0.3.12.exe",
+    "hash": "58ed2dac6cfb917cdc9753ca635414109b8bde4a986c270c6ef55f86bb21f7b0",
+    "innosetup": true,
+    "bin": "zipstream.exe",
+    "shortcuts": [
+        [
+            "ZipStreamApp.exe",
+            "ZipStream"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "url": "https://github.com/NOCLUTCHNOOB/Zip-stream/releases/download/v$version/ZipStream-Setup-$version.exe",
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

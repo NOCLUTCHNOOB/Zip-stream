@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a further review of the resume code. RAR and tar resume were not covered.
+
+- **A 7z rerun could delete files.** Leftover-file cleanup after a folder had finished could
+  remove an extracted entry, or a file of yours, named `<file>.zspart`. Only files that an
+  earlier run created are removed now.
+- **Read-only entries could leave reruns stuck** (Linux, macOS), even with `--restart`. A file
+  that may be overwritten is now made writable first. `--restart` and `--overwrite` therefore
+  also replace read-only files.
+- **`--overwrite` could delete your `<entry>.zscache`.** A non-empty file that is not zstd data
+  is no longer taken over.
+- Added `LICENSE-MIT` next to the Apache licence text (now `LICENSE-APACHE`).
+
 ## 0.3.12 (2026-12-24)
 
 A third independent review of the zip resume code was started and was cut off by a usage limit
